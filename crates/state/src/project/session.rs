@@ -555,7 +555,7 @@ pub fn restore(
             }
             match tab.showing_mut() {
                 ShowingMut::Document(_, view, _) => view.zoom = zoom,
-                ShowingMut::Pages(_, view, _) => view.view.zoom = zoom,
+                ShowingMut::Pages(_, view, _, _) => view.view.zoom = zoom,
                 ShowingMut::Source(_) | ShowingMut::Diff(..) => {}
             }
             items.push(Item {
@@ -669,7 +669,7 @@ fn text_view(text: &TextTabs) -> SessionView {
             view.zoom,
             beside,
         ),
-        Showing::Pages(_, view, beside) => saved(
+        Showing::Pages(_, view, beside, _) => saved(
             match view.locating {
                 Locating::Line(line) => Opening::Line(line),
                 Locating::Settled => Opening::Item(view.view.centre.page.0),

@@ -7,6 +7,7 @@ pub mod git;
 pub mod href;
 pub mod job;
 pub mod key;
+pub mod latex;
 pub mod markdown;
 pub mod mode;
 pub mod notice;

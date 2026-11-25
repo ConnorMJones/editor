@@ -2,6 +2,7 @@ use serde::Deserialize;
 
 use crate::color::Rgb;
 use crate::fonts;
+use crate::latex::{Engine, Mirror};
 use crate::scheme::Scheme;
 
 #[derive(Debug, Default, PartialEq, Deserialize)]
@@ -12,6 +13,7 @@ pub struct Config {
     pub session: SessionConfig,
     pub tabs: TabsConfig,
     pub window: WindowConfig,
+    pub latex: LatexConfig,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -90,6 +92,13 @@ impl FontConfig {
 pub struct FontSpec {
     pub family: String,
     pub size_px: f32,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LatexConfig {
+    pub engine: Engine,
+    pub mirror: Mirror,
 }
 
 #[derive(Debug, Default, PartialEq, Deserialize)]

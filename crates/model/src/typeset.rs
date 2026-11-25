@@ -106,6 +106,7 @@ pub enum SourceFile {
     /// A file compiled into the typesetter, such as the mitex definitions.
     Embedded(&'static str),
     Package(Box<PackageFile>),
+    TexTree(PathBuf),
 }
 
 /// A file of a typst package, such as `@preview/cetz:0.3.0` and `/src/draw.typ`.
@@ -151,7 +152,9 @@ impl std::fmt::Display for Diagnostic {
 impl std::fmt::Display for SourceFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SourceFile::Project(path) => write!(f, "{}", path.display()),
+            SourceFile::Project(path) | SourceFile::TexTree(path) => {
+                write!(f, "{}", path.display())
+            }
             SourceFile::Embedded(path) => f.write_str(path),
             SourceFile::Package(file) => write!(f, "{}{}", file.package, file.path),
         }

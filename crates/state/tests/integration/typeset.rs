@@ -1,8 +1,9 @@
 use std::fs;
+use std::sync::Arc;
 
 use model::job::Busy;
 use model::notice::Notice;
-use model::typeset::{Origin, SourceFile};
+use model::typeset::{Origin, PageHash, SourceFile};
 use model::units::Px;
 use state::render::document;
 use state::render::markdown::Figure;
@@ -334,4 +335,34 @@ fn only_typst_pages_around_the_view_hold_their_drawing() {
     assert_eq!(drawn(&h), [9, 10], "the first pages are let go");
     h.keys("gg");
     assert_eq!(drawn(&h), [0, 1]);
+}
+
+#[test]
+fn an_edited_typst_page_keeps_its_last_drawing_until_the_new_one_shows() {
+    let (_dir, mut h) = open("main.typ", DOC);
+    h.keys("<C-w>vzr<C-w>h");
+    let pages = |h: &Harness| -> Vec<(PageHash, Option<Arc<[u8]>>)> {
+        (typst(h).1.pages.as_ref().unwrap().pages.iter())
+            .map(|page| match &page.svg {
+                PageSvg::Ready(svg) => (page.hash, Some(svg.bytes.clone())),
+                PageSvg::Absent | PageSvg::Pending => (page.hash, None),
+            })
+            .collect()
+    };
+    h.keys("ggjA edite");
+    let old = pages(&h);
+    h.keys("d<esc>");
+    let new = pages(&h);
+    let edited = (0..old.len().min(new.len()))
+        .find(|index| old[*index].0 != new[*index].0)
+        .expect("the edit changes a page");
+    let compiled = typst(&h).1.pages.as_ref().unwrap();
+    let before = compiled.pages[edited]
+        .before
+        .as_ref()
+        .map(|svg| svg.bytes.clone());
+    assert!(
+        before.is_some() && before == old[edited].1,
+        "the edited page remembers its last drawing"
+    );
 }

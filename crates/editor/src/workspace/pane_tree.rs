@@ -263,7 +263,7 @@ impl Workspace {
                             }
                         }
                         Showing::Document(_, _, Beside::Source(_, share))
-                        | Showing::Pages(_, _, Beside::Source(_, share)) => {
+                        | Showing::Pages(_, _, Beside::Source(_, share), _) => {
                             let rendered = div()
                                 .flex()
                                 .flex_col()
@@ -281,7 +281,7 @@ impl Workspace {
                             )
                         }
                         Showing::Document(_, _, Beside::Alone)
-                        | Showing::Pages(_, _, Beside::Alone) => div()
+                        | Showing::Pages(_, _, Beside::Alone, _) => div()
                             .flex_1()
                             .min_h_0()
                             .flex()

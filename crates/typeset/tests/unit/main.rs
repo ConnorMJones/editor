@@ -1,5 +1,6 @@
 mod document;
 mod examples;
+mod latex;
 mod math;
 mod mermaid;
 

@@ -572,7 +572,10 @@ pub fn picker(state: &mut State, command: PickerCommand, out: &mut Vec<Effect>) 
                     let path = buffer.path.clone();
                     let note = match (buffer.kind, RelPath::new(state.project.root.path(), &path)) {
                         (TextKind::Markdown, Ok(note)) => note,
-                        (TextKind::Markdown | TextKind::Typst | TextKind::Code, _) => {
+                        (
+                            TextKind::Markdown | TextKind::Typst | TextKind::Latex | TextKind::Code,
+                            _,
+                        ) => {
                             return state.notice = Some(Notice::NotANote { path });
                         }
                     };

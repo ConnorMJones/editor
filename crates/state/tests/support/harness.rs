@@ -27,6 +27,7 @@ pub struct Harness {
     pub clipboard: [Option<String>; 2],
     /// URLs the host was asked to open, in order.
     pub urls: Vec<String>,
+    pub latex: Vec<state::render::latex::Request>,
     pub typesetting: Typesetting,
     /// Typeset requests waiting for `release`.
     pub held: Vec<Request>,
@@ -114,6 +115,7 @@ impl Harness {
             quit: false,
             clipboard: [None, None],
             urls: Vec::new(),
+            latex: Vec::new(),
             typesetting: Typesetting::Run,
             held: Vec::new(),
             effects: Vec::new(),
@@ -251,6 +253,7 @@ impl Harness {
                     self.clipboard[slot(clipboard)] = Some(text)
                 }
                 Effect::OpenUrl(url) => self.urls.push(url),
+                Effect::Latex(request) => self.latex.push(request),
                 Effect::Typeset(request) => match self.typesetting {
                     Typesetting::Run => self.typeset(request),
                     Typesetting::Hold => self.held.push(request),

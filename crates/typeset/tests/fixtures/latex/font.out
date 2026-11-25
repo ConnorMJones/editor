@@ -1,0 +1,34 @@
+This is pdfTeX, Version 3.141592653-2.6-1.40.27 (TeX Live 2025/nixos.org) (preloaded format=pdflatex)
+ restricted \write18 enabled.
+entering extended mode
+LaTeX2e <2026-11-01>
+L3 programming layer <2026-09-09>
+(/TREE/texmf-var/tex/latex/edt/edt-hooks.tex)
+edt|close|/TREE/texmf-var/tex/latex/edt/edt-hooks.tex|0|
+edt|open|font.tex|0|
+(./font.tex
+edt|open|article.cls|2|
+(/TREE/texmf-dist/tex/latex/base//article.cls
+Document Class: article 2026-06-04 v1.4n Standard LaTeX document class
+edt|open|size10.clo|113|
+(/TREE/texmf-dist/tex/latex/base//size10.clo)
+edt|close|size10.clo|113|
+)
+kpathsea: Running mktextfm nosuchfont
+mktextfm: No such file or directory
+kpathsea: Appending font creation commands to missfont.log.
+
+edt|close|article.cls|2|
+./font.tex:2: Font \x=nosuchfont at 10.0pt not loadable: Metric (TFM) file not found.
+l.2 \font\x=nosuchfont at 10pt
+                              
+edt|open|l3backend-pdftex.def|3|
+(/TREE/texmf-dist/tex/latex/l3kernel//l3backend-pdftex.def)
+edt|close|l3backend-pdftex.def|3|
+(./font.aux)
+Missing character: There is no o in font nullfont!
+Missing character: There is no k in font nullfont!
+[1{/TREE/texmf-var/fonts/map/pdftex/updmap//pdftex.map}] (./font.aux) )
+(see the transcript file for additional information)</TREE/texmf-dist/fonts/type1/public/amsfonts/cm//cmr10.pfb>
+Output written on font.pdf (1 page, 9023 bytes).
+Transcript written on font.log.

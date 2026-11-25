@@ -437,7 +437,7 @@ pub fn place(state: &mut State, pane: PaneId, buffer: BufferId, to: Target) {
             text.selection = Selection::point(at);
             view.scroll = DocumentScroll::Line(line);
         }
-        Some(ShowingMut::Pages(text, view, BesideMut::Alone)) => {
+        Some(ShowingMut::Pages(text, view, BesideMut::Alone, _)) => {
             text.selection = Selection::point(at);
             view.locating = Locating::Line(line);
         }
@@ -446,7 +446,7 @@ pub fn place(state: &mut State, pane: PaneId, buffer: BufferId, to: Target) {
             ShowingMut::Source(text)
             | ShowingMut::Diff(text, _)
             | ShowingMut::Document(text, _, BesideMut::Source(..))
-            | ShowingMut::Pages(text, _, BesideMut::Source(..)),
+            | ShowingMut::Pages(text, _, BesideMut::Source(..), _),
         ) => {
             text.selection = Selection::point(at);
             scroll::follow_cursor(state, pane);
@@ -484,6 +484,7 @@ pub fn written(
                     Some(entry) => {
                         entry.doc.saved_revision = revision;
                         entry.disk = disk;
+                        state.latex.mains.remove(buffer);
                     }
                     None => {}
                 },
@@ -509,6 +510,7 @@ pub fn written(
                     None => {}
                 },
             }
+            state.latex.changed(std::slice::from_ref(&path));
             state.notice = Some(Notice::Written { path, bytes });
             request_git(state, out);
             match state.exit.written(saving.opened()) {

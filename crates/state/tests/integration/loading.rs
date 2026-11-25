@@ -43,7 +43,8 @@ fn finish(h: &mut Harness, effects: Vec<Effect>) {
                 | Effect::ReadClipboard { .. }
                 | Effect::ReadClipboardImage { .. }
                 | Effect::OpenUrl(_)
-                | Effect::Typeset(_) => {}
+                | Effect::Typeset(_)
+                | Effect::Latex(_) => {}
             }
         }
     });

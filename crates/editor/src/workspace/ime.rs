@@ -92,12 +92,12 @@ impl EntityInputHandler for Workspace {
         let doc = &state.buffers[view.buffer()].doc;
         let text = doc.text.slice(..);
         let (padding, gutter_lines) = match shown.showing() {
-            Showing::Document(_, _, Beside::Alone) | Showing::Pages(_, _, Beside::Alone) => {
+            Showing::Document(_, _, Beside::Alone) | Showing::Pages(_, _, Beside::Alone, _) => {
                 return None;
             }
             Showing::Source(_)
             | Showing::Document(_, _, Beside::Source(..))
-            | Showing::Pages(_, _, Beside::Source(..)) => {
+            | Showing::Pages(_, _, Beside::Source(..), _) => {
                 (conflict::padding(doc), text.len_lines())
             }
             Showing::Diff(_, diff) => (

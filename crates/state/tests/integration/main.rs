@@ -9,6 +9,7 @@ mod git;
 #[path = "../support/harness.rs"]
 mod harness;
 mod json_canvas;
+mod latex;
 mod loading;
 mod mouse;
 mod panes;

@@ -25,7 +25,7 @@ use state::view::tab::Tab;
 use crate::drawing::{draw, line};
 use crate::harness::Harness;
 
-fn write_pdf(path: &Path) {
+pub fn write_pdf(path: &Path) {
     let white = Background::Plain(Rgb::hex(0xffffff));
     let mut paged = Paged::new(PageSize::A4, white);
     for at in [1, 2] {

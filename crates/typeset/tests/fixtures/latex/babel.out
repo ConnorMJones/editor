@@ -1,0 +1,66 @@
+This is pdfTeX, Version 3.141592653-2.6-1.40.27 (TeX Live 2025/nixos.org) (preloaded format=pdflatex)
+ restricted \write18 enabled.
+entering extended mode
+LaTeX2e <2026-11-01>
+L3 programming layer <2026-09-09>
+(/TREE/texmf-var/tex/latex/edt/edt-hooks.tex)
+edt|close|/TREE/texmf-var/tex/latex/edt/edt-hooks.tex|0|
+edt|open|babel.tex|0|
+(./babel.tex
+edt|open|article.cls|2|
+(/TREE/texmf-dist/tex/latex/base//article.cls
+Document Class: article 2026-06-04 v1.4n Standard LaTeX document class
+edt|open|size10.clo|113|
+(/TREE/texmf-dist/tex/latex/base//size10.clo)
+edt|close|size10.clo|113|
+)
+edt|close|article.cls|2|
+edt|open|babel.sty|3|
+(/TREE/texmf-dist/tex/generic/babel//babel.sty (/TREE/texmf-dist/tex/generic/babel//txtbabel.def)
+edt|open|babel-ngerman.tex|4410|
+(/TREE/texmf-dist/tex/generic/babel/locale/invalid//babel-ngerman.tex)
+edt|close|babel-ngerman.tex|4410|
+(/TREE/texmf-dist/tex/generic/babel//errbabel.def)
+
+/TREE/texmf-dist/tex/generic/babel//babel.sty:4485: Package babel Error: Unknown option 'ngerman'.
+(babel)                Suggested actions:
+(babel)                * Make sure you haven't misspelled it
+(babel)                * Check in the babel manual that it's supported
+(babel)                * If supported and it's a language, you may
+(babel)                  need in some distributions a separate
+(babel)                  installation
+(babel)                * If installed, check there isn't an old
+(babel)                  version of the required files in your system
+(babel)                * If it's an unsupported language, create it with
+(babel)                  \babelprovide (see the manual).
+
+See the babel package documentation for explanation.
+Type  H <return>  for immediate help.
+ ...                                              
+                                                  
+l.4485 \bbl@tempb
+                 
+)
+edt|close|babel.sty|3|
+edt|open|l3backend-pdftex.def|3|
+(/TREE/texmf-dist/tex/latex/l3kernel//l3backend-pdftex.def)
+edt|close|l3backend-pdftex.def|3|
+(./babel.aux)
+./babel.tex:3: Undefined control sequence.
+\__hook begindocument ...fter {\bbl@main@language 
+                                                  }\ifbbl@single \renewcomma...
+l.3 \begin{document}
+                    
+)
+Runaway argument?
+\@m \let \normalsfcodes \frenchspacing \else \let \normalsfcodes \nonfrenchspacing \ETC.
+! File ended while scanning use of \bbl@tempe.
+<inserted text> 
+                \par 
+<*> ...r/tex/latex/edt/edt-hooks.tex}\input{babel}
+                                                  
+! Emergency stop.
+<*> ...r/tex/latex/edt/edt-hooks.tex}\input{babel}
+                                                  
+!  ==> Fatal error occurred, no output PDF file produced!
+Transcript written on babel.log.

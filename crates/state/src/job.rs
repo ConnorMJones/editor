@@ -47,6 +47,8 @@ use library::{
 use model::notice::Notice;
 use reader::pdf::{Document, PdfError, TextClaim};
 
+pub const TEX_SOURCE_LIMIT: u64 = 8 << 20;
+
 // Blocking work run off the UI thread.
 pub enum Job {
     Open {
@@ -159,6 +161,10 @@ pub enum Job {
         languages: Arc<Loader>,
     },
     /// Reads the outgoing links of notes for the backlinks index.
+    TexSources {
+        root: PathBuf,
+        files: Vec<RelPath>,
+    },
     Links {
         root: PathBuf,
         paths: Vec<RelPath>,
@@ -299,6 +305,7 @@ pub enum JobResult {
         result: Result<Vec<SearchHit>, LibraryError>,
     },
     Typeset(typeset::Done),
+    Latex(crate::render::latex::Done),
 
     Indexed(Walked),
     Listed {
@@ -341,6 +348,7 @@ pub enum JobResult {
         stamp: u64,
         reads: Vec<(RelPath, backlinks::Read)>,
     },
+    TexSources(Vec<(PathBuf, model::latex::sources::TexFile)>),
 
     /// `path` is where the buffer was in the repository when the read started.
     Bases {
@@ -603,6 +611,7 @@ pub fn run(job: Job) -> JobResult {
         Job::JsonCanvasFiles { .. } => "canvas files",
         Job::Preview { .. } => "preview",
         Job::Links { .. } => "links",
+        Job::TexSources { .. } => "tex sources",
         Job::DiffBase { .. } => "diff base",
         Job::Diff { .. } => "diff",
         Job::GitIndex { .. } => "git index",
@@ -962,6 +971,19 @@ pub fn run(job: Job) -> JobResult {
             },
             image,
         },
+        Job::TexSources { root, files } => JobResult::TexSources(
+            (files.iter())
+                .filter_map(|file| {
+                    let path = file.to_path(&root);
+                    match std::fs::metadata(&path).map(|meta| meta.len()) {
+                        Ok(size) if size <= TEX_SOURCE_LIMIT => {}
+                        Ok(_) | Err(_) => return None,
+                    }
+                    let text = std::fs::read_to_string(&path).ok()?;
+                    Some((path, model::latex::sources::scan(&text)))
+                })
+                .collect(),
+        ),
         Job::Links { root, paths, stamp } => JobResult::Linked {
             stamp,
             reads: backlinks::read(&root, paths),
@@ -1037,6 +1059,7 @@ pub fn complete(state: &mut State, result: JobResult, out: &mut Vec<Effect>) {
         JobResult::Rewritten(_) => "rewritten",
         JobResult::MarkedUp(_) => "marked up",
         JobResult::Typeset(_) => "typeset",
+        JobResult::Latex(_) => "latex",
         JobResult::Indexed(_) => "indexed",
         JobResult::Listed { .. } => "listed",
         JobResult::Rescanned(_) => "rescanned",
@@ -1049,6 +1072,7 @@ pub fn complete(state: &mut State, result: JobResult, out: &mut Vec<Effect>) {
         JobResult::JsonCanvasFiles { .. } => "canvas files",
         JobResult::Previewed { .. } => "previewed",
         JobResult::Linked { .. } => "linked",
+        JobResult::TexSources(_) => "tex sources",
         JobResult::Bases { .. } => "bases",
         JobResult::Diffed { .. } => "diffed",
         JobResult::GitIndexed { .. } => "git indexed",
@@ -1103,6 +1127,7 @@ pub fn complete(state: &mut State, result: JobResult, out: &mut Vec<Effect>) {
             }
         },
         JobResult::Typeset(done) => typeset::finish(state, done, out),
+        JobResult::Latex(done) => crate::render::latex::finish(state, done),
         JobResult::Indexed(walked) => files::indexed(state, walked, out),
         JobResult::Listed { dir, result } => tree::listed(state, dir, result, out),
         JobResult::Rescanned(rescan) => files::rescanned(state, rescan, out),
@@ -1119,6 +1144,7 @@ pub fn complete(state: &mut State, result: JobResult, out: &mut Vec<Effect>) {
         JobResult::JsonCanvasFiles { file, files } => json_canvas::embeds_read(state, file, files),
         JobResult::Previewed { path, preview } => picker::previewed(state, path, preview),
         JobResult::Linked { stamp, reads } => backlinks::linked(state, stamp, reads, out),
+        JobResult::TexSources(files) => crate::render::latex::scanned(state, files),
         JobResult::Bases {
             buffer,
             path,

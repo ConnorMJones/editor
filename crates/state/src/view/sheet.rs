@@ -8,10 +8,11 @@ use model::window::Side;
 use crate::State;
 use crate::drawing::{InkTabs, PagedFiles, PagedId, PdfFiles, PdfId};
 use crate::json_canvas::{Arrival, JsonCanvasFile, JsonCanvasId};
+use crate::render::latex::Latex;
 use crate::render::pages::Compiles;
 use crate::text::buffer::BufferId;
 use crate::view::layout::{Layout, PaneId};
-use crate::view::tab::{Showing, ShowingMut, Tab};
+use crate::view::tab::{PagesOf, Showing, ShowingMut, Tab};
 use crate::viewer::{ImageFiles, ImageId};
 
 pub const PAN_STEP: f32 = 0.125;
@@ -48,6 +49,7 @@ pub enum Stacked {
     Pdf(PdfId),
     Image(ImageId),
     Typst(BufferId),
+    Latex(BufferId),
 }
 
 pub enum Sheeted<'a> {
@@ -82,6 +84,7 @@ pub struct Stacks<'a> {
     pub pdfs: &'a PdfFiles,
     pub images: &'a ImageFiles,
     pub compiles: &'a Compiles,
+    pub latex: &'a Latex,
 }
 
 impl<'a> Stacks<'a> {
@@ -91,6 +94,7 @@ impl<'a> Stacks<'a> {
             Stacked::Pdf(id) => Some(self.pdfs[id].pages()),
             Stacked::Image(id) => Some(&self.images[id].stack),
             Stacked::Typst(buffer) => Some(&self.compiles.get(buffer)?.pages.as_ref()?.stack),
+            Stacked::Latex(buffer) => self.latex.stack(buffer),
         }
     }
 }
@@ -124,10 +128,10 @@ impl Tab {
                 of: Stacked::Image(tab.file()),
             }),
             Tab::Text(text) => match text.showing() {
-                Showing::Pages(source, pages, _) => Some(Sheeted::Pages {
+                Showing::Pages(source, pages, _, of) => Some(Sheeted::Pages {
                     view: &pages.view,
                     last: pages.last,
-                    of: Stacked::Typst(source.buffer()),
+                    of: stacked(of, source.buffer()),
                 }),
                 Showing::Source(_) | Showing::Diff(..) | Showing::Document(..) => None,
             },
@@ -163,8 +167,8 @@ impl Tab {
                 last: &mut tab.last,
             }),
             Tab::Text(text) => match text.showing_mut() {
-                ShowingMut::Pages(source, pages, _) => Some(SheetedMut::Pages {
-                    of: Stacked::Typst(source.buffer()),
+                ShowingMut::Pages(source, pages, _, of) => Some(SheetedMut::Pages {
+                    of: stacked(of, source.buffer()),
                     view: &mut pages.view,
                     last: &mut pages.last,
                 }),
@@ -181,6 +185,7 @@ pub fn viewed(state: &mut State, pane: PaneId) -> Option<Viewed<'_>> {
         pageds,
         pdfs,
         compiles,
+        latex,
         images,
         json_canvases,
         ..
@@ -190,6 +195,7 @@ pub fn viewed(state: &mut State, pane: PaneId) -> Option<Viewed<'_>> {
         pdfs,
         images,
         compiles,
+        latex,
     };
     match layout.find_pane(pane)?.active_mut()?.sheet_mut()? {
         SheetedMut::Pages { view, last, of } => Some(Viewed::Pages {
@@ -218,6 +224,7 @@ pub fn thumb(state: &State, pane: PaneId) -> Option<Thumb> {
         pdfs: &state.pdfs,
         images: &state.images,
         compiles: &state.compiles,
+        latex: &state.latex,
     };
     match state.layout.panes().get(pane)?.active()?.sheet()? {
         Sheeted::Pages { view, last, of } => {
@@ -367,5 +374,12 @@ fn prose_zoom(layout: &mut Layout, pane: PaneId) -> Option<&mut Zoom> {
             ShowingMut::Source(_) | ShowingMut::Diff(..) | ShowingMut::Pages(..) => None,
         },
         Tab::Ink(_) | Tab::Image(_) | Tab::JsonCanvas(_) => None,
+    }
+}
+
+fn stacked(of: PagesOf, buffer: BufferId) -> Stacked {
+    match of {
+        PagesOf::Typst => Stacked::Typst(buffer),
+        PagesOf::Latex => Stacked::Latex(buffer),
     }
 }

@@ -346,7 +346,7 @@ pub fn sync_buffers(
             buffer.kind,
             backlinks.notes.get(&path).map(|note| note.source),
         ) {
-            (TextKind::Code | TextKind::Typst, _) => continue,
+            (TextKind::Code | TextKind::Typst | TextKind::Latex, _) => continue,
             (TextKind::Markdown, Some(known)) if known == source => continue,
             (TextKind::Markdown, Some(_) | None) => {}
         }

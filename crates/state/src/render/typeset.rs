@@ -30,7 +30,7 @@ use crate::render::pages::{self, Compiles, Locating};
 use crate::text::buffer::{Buffer, BufferId};
 use crate::view::layout::PaneId;
 use crate::view::layout::{TabLayout, TabPane};
-use crate::view::tab::{BesideMut, ShowingMut, TextTabs};
+use crate::view::tab::{BesideMut, PagesOf, ShowingMut, TextTabs};
 use crate::viewer::{ProbeError, Probed};
 use crate::{Effect, State};
 use model::job::Busy;
@@ -199,6 +199,7 @@ pub struct Compiled {
 pub struct TypstPage {
     pub hash: PageHash,
     pub svg: PageSvg,
+    pub before: Option<Svg>,
 }
 
 pub enum PageSvg {
@@ -470,7 +471,7 @@ pub fn export_pdf(state: &mut State, out: &mut Vec<Effect>) {
             return;
         }
         TextKind::Markdown => Notice::MarkdownExport,
-        TextKind::Code => Notice::NotTypst { path: path.clone() },
+        TextKind::Code | TextKind::Latex => Notice::NotTypst { path: path.clone() },
     };
     state.notice = Some(notice);
 }
@@ -535,6 +536,13 @@ pub fn finish(state: &mut State, done: Done, out: &mut Vec<Effect>) {
                         .and_then(Stack::new);
                     match sizes {
                         Some(stack) => {
+                            let previous: Vec<Option<Svg>> = (typst.pages.iter())
+                                .flat_map(|compiled| &compiled.pages)
+                                .map(|page| match &page.svg {
+                                    PageSvg::Ready(svg) => Some(svg.clone()),
+                                    PageSvg::Absent | PageSvg::Pending => page.before.clone(),
+                                })
+                                .collect();
                             let mut kept: HashMap<PageHash, Svg> = (typst.pages.take())
                                 .into_iter()
                                 .flat_map(|compiled| compiled.pages)
@@ -551,6 +559,7 @@ pub fn finish(state: &mut State, done: Done, out: &mut Vec<Effect>) {
                                         (Some(svg), _) | (None, Some(svg)) => PageSvg::Ready(svg),
                                         (None, None) => PageSvg::Absent,
                                     },
+                                    before: previous.get(index).cloned().flatten(),
                                 })
                                 .collect();
                             typst.pages = Some(Compiled {
@@ -614,7 +623,7 @@ pub fn finish(state: &mut State, done: Done, out: &mut Vec<Effect>) {
             typst.locate = Busy::Idle;
             // Pages waiting on a source line, or beside the source, go to where it landed.
             for pane in layout.panes_mut().map(|(_, pane)| pane) {
-                let Some(ShowingMut::Pages(text, view, beside)) =
+                let Some(ShowingMut::Pages(text, view, beside, PagesOf::Typst)) =
                     pane.active_text_mut().map(TextTabs::showing_mut)
                 else {
                     continue;
@@ -633,7 +642,8 @@ pub fn finish(state: &mut State, done: Done, out: &mut Vec<Effect>) {
                 at,
             })) => pages::goto_source(state, pane, path, at, out),
             Ok(Some(Jump::Source {
-                file: file @ (SourceFile::Embedded(_) | SourceFile::Package(_)),
+                file:
+                    file @ (SourceFile::Embedded(_) | SourceFile::Package(_) | SourceFile::TexTree(_)),
                 ..
             })) => state.notice = Some(Notice::OutsideProject { file }),
             Ok(Some(Jump::Url(url))) => out.push(Effect::OpenUrl(url)),

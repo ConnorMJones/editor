@@ -348,3 +348,23 @@ fn markdown_highlights_start_inside_a_wrapped_line() {
         );
     }
 }
+
+#[test]
+fn csv_columns_get_their_own_colours() {
+    let loader = loader();
+    let doc = TextDoc::new(Rope::from("ab,cd,ef\n"), Path::new("data.csv"), &loader);
+    let mut frame = Frame::default();
+    display::layout(
+        &mut frame,
+        &doc,
+        &Selection::point(8),
+        scroll(4, 80),
+        &loader,
+        Focus::Unfocused,
+        &TextAnnotations::default(),
+        &[],
+    );
+    let [first, second, third] = [0, 3, 6].map(|at| style_at(&frame, 0, at));
+    assert_ne!(first, second);
+    assert_ne!(second, third);
+}

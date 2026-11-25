@@ -12,17 +12,21 @@ use helix_core::SmallVec;
 use model::geom::{Point, Vector};
 use model::picture::Picture;
 use model::sheet::{Measure, PageIndex, SheetView, Stack, Viewport};
+use model::typeset::{PageHash, Svg};
 use slotmap::Key as _;
 use state::State;
-use state::render::typeset::{Compiled, Outcome, PageSvg};
+use state::render::latex::Shown;
+use state::render::pages::{Look, Status, status};
+use state::render::typeset::{Compiled, PageSvg};
 use state::view::layout::PaneId;
 use state::view::sheet::Wheel;
 use state::view::sheet::{Sheeted, Stacked};
 use state::viewer::ImageFile;
 
 use crate::fonts::hsla;
+use crate::page_tiles::{Content, PageOnScreen, TileShown, tiles_for};
 use crate::pane_space;
-use crate::pictures::{Drawn, decoded, paint_picture};
+use crate::pictures::{Drawn, cached, decoded, paint_picture};
 use crate::rendered::update;
 use crate::workspace::Workspace;
 
@@ -38,21 +42,41 @@ pub struct SheetElement {
 pub enum Pages<'a> {
     /// A click on a page goes to its source.
     Typst(&'a Compiled, Look),
+    Latex(&'a Shown, &'a [PageHash], Look),
     Image(&'a ImageFile),
 }
 
-/// Whether the pages shown are from the last compile, or from before one that failed.
-#[derive(Clone, Copy)]
-pub enum Look {
-    Current,
-    Stale,
+pub enum Art {
+    Picture {
+        picture: Option<Picture>,
+        before: Option<Picture>,
+    },
+    Pdf(PageOnScreen),
+}
+
+pub enum Painted {
+    Picture(Option<Arc<RenderImage>>),
+    Tiles(SmallVec<[TileShown; 16]>),
 }
 
 impl Pages<'_> {
     pub fn stack(&self) -> &Stack {
         match self {
             Pages::Typst(compiled, _) => &compiled.stack,
+            Pages::Latex(shown, ..) => shown.stack(),
             Pages::Image(file) => &file.stack,
+        }
+    }
+
+    pub fn before(&self, page: PageIndex) -> Option<Picture> {
+        match self {
+            Pages::Typst(compiled, _) => compiled
+                .pages
+                .get(page.0)?
+                .before
+                .as_ref()
+                .map(Svg::picture),
+            Pages::Latex(..) | Pages::Image(_) => None,
         }
     }
 
@@ -62,6 +86,7 @@ impl Pages<'_> {
                 PageSvg::Ready(svg) => Some(svg.picture()),
                 PageSvg::Absent | PageSvg::Pending => None,
             },
+            Pages::Latex(..) => None,
             Pages::Image(file) => Some(file.picture()),
         }
     }
@@ -79,15 +104,23 @@ pub fn sheet(state: &State, pane: PaneId) -> Option<Sheet<'_>> {
     else {
         return None;
     };
+    let look = match status(state, pane) {
+        Some(Status::Pages { look, .. }) => look,
+        Some(
+            Status::NoMain
+            | Status::Finding
+            | Status::Ambiguous(_)
+            | Status::Unusable(_)
+            | Status::Installing(_),
+        )
+        | None => Look::Current,
+    };
     let pages = match of {
         Stacked::Image(id) => Pages::Image(&state.images[id]),
-        Stacked::Typst(buffer) => {
-            let typst = state.compiles.get(buffer)?;
-            let look = match typst.outcome {
-                Outcome::Failed(_) => Look::Stale,
-                Outcome::Pending | Outcome::Compiled => Look::Current,
-            };
-            Pages::Typst(typst.pages.as_ref()?, look)
+        Stacked::Typst(buffer) => Pages::Typst(state.compiles.get(buffer)?.pages.as_ref()?, look),
+        Stacked::Latex(buffer) => {
+            let build = state.latex.build_of(buffer)?;
+            Pages::Latex(build.shown.as_ref()?, &build.replaced, look)
         }
         Stacked::Paged(_) | Stacked::Pdf(_) => return None,
     };
@@ -102,16 +135,14 @@ pub struct Prepared {
     pub clicks: Clicks,
 }
 
-/// A page on screen and the picture to decode for it.
 pub struct PageWanted {
     pub area: Bounds<Pixels>,
-    pub picture: Option<Picture>,
+    pub art: Art,
 }
 
-/// A page on screen, with its picture once decoded.
 pub struct PageShown {
     pub area: Bounds<Pixels>,
-    pub image: Option<Arc<RenderImage>>,
+    pub painted: Painted,
 }
 
 /// What a click on a page does.
@@ -174,7 +205,7 @@ impl Element for SheetElement {
         let Sheet { view, pages, .. } = sheet(&workspace.state, pane)?;
         let frame = view.frame(pages.stack(), viewport);
         let shown: SmallVec<[PageWanted; 4]> = (frame.shown(pages.stack()))
-            .map(|page| {
+            .filter_map(|page| {
                 let top = page.to_pane.apply(Point::new(0.0, 0.0));
                 let bottom = page
                     .to_pane
@@ -183,30 +214,62 @@ impl Element for SheetElement {
                     bounds.origin + point(px(top.x), px(top.y)),
                     bounds.origin + point(px(bottom.x), px(bottom.y)),
                 );
-                PageWanted {
-                    area,
-                    picture: pages.picture(page.index),
-                }
+                let art = match &pages {
+                    Pages::Latex(shown, replaced, _) => {
+                        let source = shown.page(page.index.0)?;
+                        Art::Pdf(PageOnScreen {
+                            document: source.pdf.clone(),
+                            page: source.index,
+                            content: Content::Hashed {
+                                hash: source.hash,
+                                before: replaced.get(page.index.0).copied(),
+                            },
+                            area,
+                        })
+                    }
+                    Pages::Typst(..) | Pages::Image(_) => Art::Picture {
+                        picture: pages.picture(page.index),
+                        before: pages.before(page.index),
+                    },
+                };
+                Some(PageWanted { area, art })
             })
             .collect();
         let (look, clicks) = match pages {
             Pages::Typst(_, look) => (look, Clicks::GoToSource),
+            Pages::Latex(_, _, look) => (look, Clicks::Nothing),
             Pages::Image(_) => (Look::Current, Clicks::Nothing),
         };
         let (pictures, entity) = (workspace.pictures.clone(), self.workspace.downgrade());
+        let page_tiles = workspace.page_tiles.clone();
         let pages = (shown.into_iter())
-            .map(|PageWanted { area, picture }| PageShown {
+            .map(|PageWanted { area, art }| PageShown {
                 area,
-                image: picture.and_then(|picture| {
-                    decoded(
-                        &pictures,
+                painted: match art {
+                    Art::Picture { picture, before } => Painted::Picture(
+                        (picture.and_then(|picture| {
+                            decoded(
+                                &pictures,
+                                &entity,
+                                &Drawn::Picture(picture),
+                                area,
+                                window,
+                                cx,
+                            )
+                        }))
+                        .or_else(|| {
+                            before.and_then(|before| cached(&pictures, &Drawn::Picture(before)))
+                        }),
+                    ),
+                    Art::Pdf(on_screen) => Painted::Tiles(tiles_for(
+                        &page_tiles,
                         &entity,
-                        &Drawn::Picture(picture),
-                        area,
+                        &on_screen,
+                        bounds,
                         window,
                         cx,
-                    )
-                }),
+                    )),
+                },
             })
             .collect();
         Some(Prepared {
@@ -233,11 +296,16 @@ impl Element for SheetElement {
         };
         let surface = hsla(self.workspace.read(cx).theme.surface);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for PageShown { area, image } in &prepared.pages {
+            for PageShown { area, painted } in &prepared.pages {
                 window.paint_quad(fill(*area, crate::drawing::solid(model::color::Rgb::WHITE)));
-                match image {
-                    Some(image) => paint_picture(*area, image.clone(), window),
-                    None => {}
+                match painted {
+                    Painted::Picture(Some(image)) => paint_picture(*area, image.clone(), window),
+                    Painted::Picture(None) => {}
+                    Painted::Tiles(tiles) => {
+                        for tile in tiles {
+                            paint_picture(tile.bounds, tile.image.clone(), window);
+                        }
+                    }
                 }
                 match prepared.look {
                     Look::Stale => window.paint_quad(fill(*area, surface.opacity(0.55))),

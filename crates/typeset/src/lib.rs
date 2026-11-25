@@ -4,6 +4,7 @@
 //! `Mutex` across background jobs: fonts are scanned once and typst's comemo cache stays
 //! warm, so jobs run one at a time but each is fast. A second instance rescans fonts.
 
+pub mod latex;
 mod world;
 
 use std::collections::HashMap;

@@ -233,6 +233,7 @@ pub enum TextKind {
     Code,
     Markdown,
     Typst,
+    Latex,
 }
 
 impl FileKind {
@@ -242,6 +243,7 @@ impl FileKind {
             (Some(encoding), _) => FileKind::Image(encoding),
             (None, Some("md" | "markdown")) => FileKind::Text(TextKind::Markdown),
             (None, Some("typ")) => FileKind::Text(TextKind::Typst),
+            (None, Some("tex")) => FileKind::Text(TextKind::Latex),
             (None, Some("pdt")) => FileKind::Paged,
             (None, Some("bdt")) => FileKind::Board,
             (None, Some("pdf")) => FileKind::Pdf,

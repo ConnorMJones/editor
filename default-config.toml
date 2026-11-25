@@ -47,3 +47,9 @@ open_from_picker = "permanent"
 title_bar = "hidden"
 # "right" or "left" of the panes.
 sidebar = "right"
+
+[latex]
+# "pdflatex", "xelatex" or "lualatex"; a "% !TEX program = ..." line in the main file wins.
+engine = "pdflatex"
+# Where TeX Live packages are fetched from: an http(s) URL ending in / or an absolute folder.
+mirror = "https://mirror.ctan.org/systems/texlive/tlnet/"

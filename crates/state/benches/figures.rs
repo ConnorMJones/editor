@@ -65,7 +65,11 @@ fn turnaround(typesetter: &mut Typesetter, text: &mut String, seed: usize) -> us
         .into_iter()
         .map(|request| match typeset::run(typesetter, request, text) {
             Done::Figure { result, .. } => result.expect("formula typesets").bytes.len(),
-            Done::Pages { .. } | Done::Pdf { .. } | Done::Located { .. } | Done::Clicked { .. } => {
+            Done::Pages { .. }
+            | Done::Page { .. }
+            | Done::Pdf { .. }
+            | Done::Located { .. }
+            | Done::Clicked { .. } => {
                 unreachable!("only figures were asked")
             }
         })

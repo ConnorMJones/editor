@@ -161,7 +161,8 @@ fn previews_load_in_jobs_and_are_cached() {
                     | Effect::ReadClipboard { .. }
                     | Effect::ReadClipboardImage { .. }
                     | Effect::OpenUrl(_)
-                    | Effect::Typeset(_) => {}
+                    | Effect::Typeset(_)
+                    | Effect::Latex(_) => {}
                 }
             }
         });

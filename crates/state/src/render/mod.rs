@@ -3,6 +3,7 @@
 pub mod book;
 pub mod document;
 pub mod flow;
+pub mod latex;
 pub mod markdown;
 pub mod pages;
 pub mod typeset;
@@ -11,7 +12,7 @@ use model::command::{Direction, ReadCommand, ScrollBy, Shown};
 
 use crate::view::layout::TabPane;
 use crate::view::mode;
-use crate::view::tab::{ShowingMut, Tab, TextTabs};
+use crate::view::tab::{PagesOf, ShowingMut, Tab, TextTabs};
 use crate::{Effect, State};
 
 /// Where a rendering opens: on a source line, placed once the rendering is ready, or at a block
@@ -35,6 +36,7 @@ pub trait Rendering: Clone {
 pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
     document::sync(state, out);
     pages::sync(state, out);
+    latex::sync(state, out);
 }
 
 /// Scrolling keys for the rendering focused, and leaving it for the source.
@@ -53,6 +55,7 @@ pub fn read(state: &mut State, command: ReadCommand) {
         layout,
         documents,
         compiles,
+        latex,
         ..
     } = state;
     match layout
@@ -63,8 +66,14 @@ pub fn read(state: &mut State, command: ReadCommand) {
         Some(ShowingMut::Document(text, view, _)) => {
             document::moved(view, documents.get(text.buffer()), motion)
         }
-        Some(ShowingMut::Pages(text, view, _)) => {
-            pages::moved(view, compiles.get(text.buffer()), motion)
+        Some(ShowingMut::Pages(text, view, _, of)) => {
+            let stack = match of {
+                PagesOf::Typst => (compiles.get(text.buffer()))
+                    .and_then(|typst| typst.pages.as_ref())
+                    .map(|compiled| &compiled.stack),
+                PagesOf::Latex => latex.stack(text.buffer()),
+            };
+            pages::moved(view, stack, motion)
         }
         Some(ShowingMut::Source(_) | ShowingMut::Diff(..)) | None => {}
     }

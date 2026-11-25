@@ -138,7 +138,13 @@ pub struct NoMode;
 pub enum TextTabs {
     Code(TextTab<TextModes>),
     Markdown(TextTab<MarkupModes<DocumentState>>),
-    Typst(TextTab<MarkupModes<PagesState>>),
+    Typeset(PagesOf, TextTab<MarkupModes<PagesState>>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PagesOf {
+    Typst,
+    Latex,
 }
 
 #[derive(Clone, Copy)]
@@ -157,7 +163,7 @@ pub enum Showing<'a> {
     Source(&'a TextView),
     Diff(&'a TextView, &'a DiffSides),
     Document(&'a TextView, &'a DocumentState, Beside<DocumentSeen>),
-    Pages(&'a TextView, &'a PagesState, Beside<PagesSeen>),
+    Pages(&'a TextView, &'a PagesState, Beside<PagesSeen>, PagesOf),
 }
 
 pub enum ShowingMut<'a> {
@@ -172,6 +178,7 @@ pub enum ShowingMut<'a> {
         &'a mut TextView,
         &'a mut PagesState,
         BesideMut<'a, PagesSeen>,
+        PagesOf,
     ),
 }
 
@@ -180,10 +187,10 @@ impl<'a> Showing<'a> {
         match self {
             Showing::Source(text)
             | Showing::Document(text, _, Beside::Source(..))
-            | Showing::Pages(text, _, Beside::Source(..)) => Some(text),
+            | Showing::Pages(text, _, Beside::Source(..), _) => Some(text),
             Showing::Diff(..)
             | Showing::Document(_, _, Beside::Alone)
-            | Showing::Pages(_, _, Beside::Alone) => None,
+            | Showing::Pages(_, _, Beside::Alone, _) => None,
         }
     }
 }
@@ -193,10 +200,10 @@ impl<'a> ShowingMut<'a> {
         match self {
             ShowingMut::Source(text)
             | ShowingMut::Document(text, _, BesideMut::Source(..))
-            | ShowingMut::Pages(text, _, BesideMut::Source(..)) => Some(text),
+            | ShowingMut::Pages(text, _, BesideMut::Source(..), _) => Some(text),
             ShowingMut::Diff(..)
             | ShowingMut::Document(_, _, BesideMut::Alone)
-            | ShowingMut::Pages(_, _, BesideMut::Alone) => None,
+            | ShowingMut::Pages(_, _, BesideMut::Alone, _) => None,
         }
     }
 }
@@ -206,7 +213,8 @@ impl TextTabs {
         match kind {
             TextKind::Code => TextTabs::Code(TextTab::new(buffer)),
             TextKind::Markdown => TextTabs::Markdown(TextTab::new(buffer)),
-            TextKind::Typst => TextTabs::Typst(TextTab::new(buffer)),
+            TextKind::Typst => TextTabs::Typeset(PagesOf::Typst, TextTab::new(buffer)),
+            TextKind::Latex => TextTabs::Typeset(PagesOf::Latex, TextTab::new(buffer)),
         }
     }
 
@@ -218,7 +226,7 @@ impl TextTabs {
         match self {
             TextTabs::Code(tab) => &tab.text,
             TextTabs::Markdown(tab) => &tab.text,
-            TextTabs::Typst(tab) => &tab.text,
+            TextTabs::Typeset(_, tab) => &tab.text,
         }
     }
 
@@ -226,7 +234,7 @@ impl TextTabs {
         match self {
             TextTabs::Code(tab) => &mut tab.text,
             TextTabs::Markdown(tab) => &mut tab.text,
-            TextTabs::Typst(tab) => &mut tab.text,
+            TextTabs::Typeset(_, tab) => &mut tab.text,
         }
     }
 
@@ -234,7 +242,7 @@ impl TextTabs {
         match self {
             TextTabs::Code(tab) => tab.mode.shown(),
             TextTabs::Markdown(tab) => tab.mode.shown(),
-            TextTabs::Typst(tab) => tab.mode.shown(),
+            TextTabs::Typeset(_, tab) => tab.mode.shown(),
         }
     }
 
@@ -242,7 +250,7 @@ impl TextTabs {
         match self {
             TextTabs::Code(tab) => tab.enter(shown, at),
             TextTabs::Markdown(tab) => tab.enter(shown, at),
-            TextTabs::Typst(tab) => tab.enter(shown, at),
+            TextTabs::Typeset(_, tab) => tab.enter(shown, at),
         }
     }
 
@@ -250,7 +258,7 @@ impl TextTabs {
         match self {
             TextTabs::Code(tab) => tab.next(direction),
             TextTabs::Markdown(tab) => tab.next(direction),
-            TextTabs::Typst(tab) => tab.next(direction),
+            TextTabs::Typeset(_, tab) => tab.next(direction),
         }
     }
 
@@ -270,15 +278,15 @@ impl TextTabs {
                     share,
                 } => Showing::Document(text, render, Beside::Source(*seen, *share)),
             },
-            TextTabs::Typst(TextTab { text, mode }) => match mode {
+            TextTabs::Typeset(of, TextTab { text, mode }) => match mode {
                 MarkupModes::Source => Showing::Source(text),
                 MarkupModes::Diff(sides) => Showing::Diff(text, sides),
-                MarkupModes::Render(state) => Showing::Pages(text, state, Beside::Alone),
+                MarkupModes::Render(state) => Showing::Pages(text, state, Beside::Alone, *of),
                 MarkupModes::Split {
                     render,
                     seen,
                     share,
-                } => Showing::Pages(text, render, Beside::Source(*seen, *share)),
+                } => Showing::Pages(text, render, Beside::Source(*seen, *share), *of),
             },
         }
     }
@@ -299,15 +307,15 @@ impl TextTabs {
                     share,
                 } => ShowingMut::Document(text, render, BesideMut::Source(seen, share)),
             },
-            TextTabs::Typst(TextTab { text, mode }) => match mode {
+            TextTabs::Typeset(of, TextTab { text, mode }) => match mode {
                 MarkupModes::Source => ShowingMut::Source(text),
                 MarkupModes::Diff(sides) => ShowingMut::Diff(text, sides),
-                MarkupModes::Render(state) => ShowingMut::Pages(text, state, BesideMut::Alone),
+                MarkupModes::Render(state) => ShowingMut::Pages(text, state, BesideMut::Alone, *of),
                 MarkupModes::Split {
                     render,
                     seen,
                     share,
-                } => ShowingMut::Pages(text, render, BesideMut::Source(seen, share)),
+                } => ShowingMut::Pages(text, render, BesideMut::Source(seen, share), *of),
             },
         }
     }

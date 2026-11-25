@@ -9,10 +9,14 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+lzma-rust2.workspace = true
 merman.workspace = true
 mitex.workspace = true
 model.workspace = true
 serde_json.workspace = true
+libc.workspace = true
+sha2.workspace = true
+tar.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 typst.workspace = true
@@ -21,8 +25,10 @@ typst-kit.workspace = true
 typst-layout.workspace = true
 typst-pdf.workspace = true
 typst-svg.workspace = true
+ureq.workspace = true
 
 [dev-dependencies]
+reader.workspace = true
 criterion.workspace = true
 tempfile.workspace = true
 usvg.workspace = true
@@ -30,3 +36,12 @@ usvg.workspace = true
 [[bench]]
 name = "typeset"
 harness = false
+
+[features]
+# Runs real TeX engines: needs EDT_TEX_BIN, EDT_TEX_TREE and EDT_TEXFORK.
+tex = []
+
+[[test]]
+name = "tex"
+path = "tests/tex/main.rs"
+required-features = ["tex"]

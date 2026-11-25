@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use gpui::{
     Bounds, ClipboardEntry, ClipboardItem, Context, ElementInputHandler, ImageFormat, IntoElement,
@@ -87,6 +87,8 @@ pub struct Workspace {
     pub colour_menu: Option<PaneId>,
     pub rendered: SecondaryMap<PaneId, RenderedPane>,
     pub typeset: mpsc::Sender<Request>,
+    pub latex: Arc<state::render::latex::LatexRuntime>,
+    pub latex_done: async_channel::Sender<JobResult>,
     /// Pictures decoded for the last frame.
     pub pictures: Rc<RefCell<Pictures>>,
     pub page_tiles: Rc<RefCell<PageTiles>>,
@@ -353,6 +355,15 @@ impl Workspace {
                         Ok(()) => {}
                         Err(_) => tracing::error!("the typeset thread is gone"),
                     },
+                    Effect::Latex(request) => {
+                        let (runtime, done) = (self.latex.clone(), self.latex_done.clone());
+                        cx.background_spawn(async move {
+                            state::render::latex::run(&runtime, request, &|step| {
+                                done.send_blocking(JobResult::Latex(step)).is_ok()
+                            })
+                        })
+                        .detach();
+                    }
                     Effect::WriteClipboard { clipboard, text } => {
                         let item = ClipboardItem::new_string(text);
                         match clipboard {

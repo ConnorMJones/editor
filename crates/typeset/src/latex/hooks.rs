@@ -1,0 +1,147 @@
+use std::path::{Path, PathBuf};
+
+use model::latex::{TexName, Wanted};
+use model::typeset::{Diagnostic, LineColumn, Origin, SourceFile};
+
+pub const HOOKS: &str = include_str!("edt-hooks.tex");
+pub const FILE: &str = "edt-hooks.tex";
+pub const RECORD: &str = "edt|";
+pub const BABEL_OPTION: &str = "Package babel Error: Unknown option ";
+pub const METRIC: &str = " not loadable: Metric (TFM) file not found";
+pub const PDFTEX_ERROR: &str = "!pdfTeX error: ";
+pub const CONSEQUENCES: [&str; 2] = [
+    "Emergency stop.",
+    " ==> Fatal error occurred, no output PDF file produced!",
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub errors: Vec<Diagnostic>,
+    pub warnings: Vec<Diagnostic>,
+    pub wanted: Vec<Wanted>,
+}
+
+pub fn read(output: &str, root: &Path, tree: &Path) -> Report {
+    let _span = tracing::info_span!("latex report", bytes = output.len()).entered();
+    let mut report = Report::default();
+    let mut stack: Vec<&str> = Vec::new();
+    let file_of = |name: &str| -> SourceFile {
+        let path = Path::new(name.strip_prefix("./").unwrap_or(name));
+        match (path.is_absolute(), path.starts_with(tree)) {
+            (true, true) => SourceFile::TexTree(path.to_owned()),
+            (true, false) => match path.strip_prefix(root) {
+                Ok(inside) => SourceFile::Project(root.join(inside)),
+                Err(_) => SourceFile::TexTree(path.to_owned()),
+            },
+            (false, _) => match root.join(path).is_file() {
+                true => SourceFile::Project(root.join(path)),
+                false => SourceFile::TexTree(PathBuf::from(path)),
+            },
+        }
+    };
+    let at = |file: &str, line: usize| {
+        let place = LineColumn {
+            line: line.saturating_sub(1),
+            column: 0,
+        };
+        Origin::Span {
+            file: file_of(file),
+            start: place,
+            end: place,
+        }
+    };
+    let diagnostic = |origin: Origin, message: &str| Diagnostic {
+        origin,
+        message: message.trim().to_owned(),
+        hints: Vec::new(),
+    };
+    for line in output.lines() {
+        match line
+            .strip_prefix(RECORD)
+            .map(|record| record.splitn(4, '|').collect::<Vec<_>>())
+        {
+            Some(fields) => match fields.as_slice() {
+                ["open", file, _, _] => stack.push(file),
+                ["close", _, _, _] => {
+                    stack.pop();
+                }
+                ["warning", file, number, message] => report
+                    .warnings
+                    .push(diagnostic(at(file, number.parse().unwrap_or(0)), message)),
+                ["missing", _, _, name] => {
+                    report.wanted.extend(TexName::new(name).map(Wanted::File))
+                }
+                _ => tracing::warn!(line, "an unknown edt record"),
+            },
+            None => {
+                let located =
+                    (line.match_indices(": ").map(|(index, _)| index)).find_map(|index| {
+                        let (place, message) = line.split_at(index);
+                        let (file, number) = place.rsplit_once(':')?;
+                        let number: usize = number.parse().ok()?;
+                        Some((file, number, &message[2..]))
+                    });
+                match (
+                    located,
+                    line.strip_prefix(PDFTEX_ERROR),
+                    line.strip_prefix('!'),
+                ) {
+                    (Some((file, number, message)), _, _) => {
+                        let wanted =
+                            match (message.strip_prefix(BABEL_OPTION), message.find(METRIC)) {
+                                (Some(option), _) => {
+                                    let option = option.trim_end_matches('.');
+                                    TexName::new(option.trim_matches(['\'', '`']))
+                                        .map(Wanted::Language)
+                                }
+                                (None, Some(end)) => (message[..end].split_once('='))
+                                    .and_then(|(_, font)| font.split_whitespace().next())
+                                    .and_then(TexName::new)
+                                    .map(Wanted::Metric),
+                                (None, None) => None,
+                            };
+                        match wanted {
+                            Some(wanted) => report.wanted.push(wanted),
+                            None => report.errors.push(diagnostic(at(file, number), message)),
+                        }
+                    }
+                    (None, Some(error), _) => {
+                        let font = (error.split_once(": Font "))
+                            .and_then(|(_, rest)| rest.split_whitespace().next())
+                            .filter(|_| error.ends_with(" not found"))
+                            .and_then(TexName::new);
+                        match font {
+                            Some(font) => report.wanted.push(Wanted::Mapped(font)),
+                            None => report.errors.push(diagnostic(Origin::Detached, error)),
+                        }
+                    }
+                    (None, None, Some(message)) => {
+                        match CONSEQUENCES.contains(&message.trim_start()) {
+                            true => {}
+                            false => report.errors.push(diagnostic(Origin::Detached, message)),
+                        }
+                    }
+                    (None, None, None) => {
+                        match (line.starts_with("Overfull \\"), line.rsplit_once(" line")) {
+                            (true, Some((_, lines))) => {
+                                let number = (lines.trim_start_matches('s').trim())
+                                    .split("--")
+                                    .next()
+                                    .and_then(|first| first.parse().ok())
+                                    .unwrap_or(0);
+                                let origin = match stack.last() {
+                                    Some(file) => at(file, number),
+                                    None => Origin::Detached,
+                                };
+                                report.warnings.push(diagnostic(origin, line));
+                            }
+                            (true, None) | (false, _) => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    report.wanted.dedup();
+    report
+}

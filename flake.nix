@@ -51,10 +51,21 @@
             libgit2
             alsa-lib
           ];
+          # The TeX engines LaTeX builds run; edt installs the TeX packages itself.
+          texBin = pkgs.symlinkJoin {
+            name = "edt-tex-bin";
+            paths = with pkgs.texlive.bin; [
+              core.pdftex
+              core-big.xetex
+              core-big.luahbtex
+              core.bibtex
+              core.dvipdfmx
+            ];
+          };
         });
     in
     {
-      packages = perSystem ({ pkgs, toolchain, runtimeLibs, buildLibs }:
+      packages = perSystem ({ pkgs, toolchain, runtimeLibs, buildLibs, texBin }:
         let
           rustPlatform = pkgs.makeRustPlatform {
             cargo = toolchain;
@@ -74,7 +85,8 @@
             nativeBuildInputs = with pkgs; [ pkg-config cmake clang makeWrapper ];
             buildInputs = runtimeLibs ++ buildLibs;
             postFixup = ''
-              wrapProgram $out/bin/edt --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs}
+              wrapProgram $out/bin/edt --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs} \
+                --set EDT_TEX_BIN ${texBin}/bin
             '';
             meta = {
               description = "A helix-style editor with source review, markdown and typst";
@@ -89,7 +101,7 @@
           default = edt;
         });
 
-      devShells = perSystem ({ pkgs, toolchain, runtimeLibs, buildLibs }: {
+      devShells = perSystem ({ pkgs, toolchain, runtimeLibs, buildLibs, texBin }: {
         default = pkgs.mkShell {
           packages = [
             toolchain
@@ -105,6 +117,7 @@
           buildInputs = runtimeLibs ++ buildLibs;
 
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
+          EDT_TEX_BIN = "${texBin}/bin";
         };
       });
     };

@@ -206,3 +206,12 @@ fn the_outline_names_its_pages_in_order_and_depth() {
         ]
     );
 }
+
+#[test]
+fn page_hashes_follow_page_content() {
+    let first = Document::open(sample()).unwrap().page_hashes();
+    let again = Document::open(sample()).unwrap().page_hashes();
+    assert_eq!(first.len(), 2);
+    assert_eq!(first, again);
+    assert_ne!(first[0], first[1]);
+}

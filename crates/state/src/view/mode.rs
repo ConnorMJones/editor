@@ -105,13 +105,13 @@ pub fn resize(state: &mut State, resize: Resize) {
     match (state.layout.focused_mut().active_text_mut()).map(TextTabs::showing_mut) {
         Some(
             ShowingMut::Document(_, _, BesideMut::Source(_, share))
-            | ShowingMut::Pages(_, _, BesideMut::Source(_, share)),
+            | ShowingMut::Pages(_, _, BesideMut::Source(_, share), _),
         ) => *share = share.resized(resize),
         Some(ShowingMut::Diff(_, sides)) => sides.share = sides.share.resized(resize),
         Some(
             ShowingMut::Source(_)
             | ShowingMut::Document(_, _, BesideMut::Alone)
-            | ShowingMut::Pages(_, _, BesideMut::Alone),
+            | ShowingMut::Pages(_, _, BesideMut::Alone, _),
         )
         | None => state.notice = Some(Notice::NotSplit),
     }
@@ -132,13 +132,13 @@ pub fn drag(state: &mut State, pane: PaneId, share: Share) {
     {
         Some(
             ShowingMut::Document(_, _, BesideMut::Source(_, held))
-            | ShowingMut::Pages(_, _, BesideMut::Source(_, held)),
+            | ShowingMut::Pages(_, _, BesideMut::Source(_, held), _),
         ) => *held = share,
         Some(ShowingMut::Diff(_, sides)) => sides.share = share,
         Some(
             ShowingMut::Source(_)
             | ShowingMut::Document(_, _, BesideMut::Alone)
-            | ShowingMut::Pages(_, _, BesideMut::Alone),
+            | ShowingMut::Pages(_, _, BesideMut::Alone, _),
         )
         | None => {}
     }

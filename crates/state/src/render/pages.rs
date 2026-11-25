@@ -1,26 +1,29 @@
 //! Typst rendered as fixed pages.
 
 use std::ops::Range;
+use std::path::PathBuf;
 
 use helix_core::SmallVec;
 use model::command::{ReadMove, Shown};
 use model::config::OpenAs;
 use model::geom::{self, Point, Vector};
 use model::job::Busy;
+use model::latex::{BadMain, Progress};
 use model::notice::Notice;
-use model::sheet::{Measure, PageIndex, SheetView, Spot, Viewport};
-use model::typeset::{LineColumn, Origin, PagePoint, SourceFile};
+use model::sheet::{Measure, PageIndex, SheetView, Spot, Stack, Viewport};
+use model::typeset::{Diagnostic, LineColumn, Origin, PagePoint, SourceFile};
 use model::units::Pt;
 use slotmap::SecondaryMap;
 
 use crate::project::Project;
+use crate::render::latex::{self, MainOf, TreeState};
 use crate::render::typeset::{self, Compiled, Outcome, PageSvg, Typst};
 use crate::render::{Opening, Rendering, step};
 use crate::text::buffer::{BufferId, Position, Target};
 use crate::view::layout::{Pane, PaneId};
 use crate::view::layout::{TabLayout, TabPane};
 use crate::view::panes::{self, Arrive};
-use crate::view::tab::{BesideMut, Showing, TextTabs};
+use crate::view::tab::{BesideMut, PagesOf, Showing, TextTabs};
 use crate::{Effect, State};
 
 const DRAWN_AROUND: usize = 1;
@@ -49,6 +52,33 @@ pub enum Locating {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PagesSeen {
     pub cursor: usize,
+}
+
+pub enum Status<'a> {
+    Pages {
+        errors: &'a [Diagnostic],
+        warnings: &'a [Diagnostic],
+        drawn: Drawn,
+        look: Look,
+    },
+    NoMain,
+    Finding,
+    Ambiguous(&'a [PathBuf]),
+    Unusable(&'a BadMain),
+    Installing(Progress),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drawn {
+    Yes,
+    Waiting,
+    No,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Current,
+    Stale,
 }
 
 impl Rendering for PagesState {
@@ -90,18 +120,28 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
     compiles.retain(|buffer, _| {
         (layout.panes().values().flat_map(Pane::items)).any(|item| {
             match item.tab.as_text().map(TextTabs::showing) {
-                Some(Showing::Pages(text, ..)) => text.buffer() == buffer,
-                Some(Showing::Source(_) | Showing::Diff(..) | Showing::Document(..)) | None => {
-                    false
-                }
+                Some(Showing::Pages(text, _, _, PagesOf::Typst)) => text.buffer() == buffer,
+                Some(
+                    Showing::Pages(_, _, _, PagesOf::Latex)
+                    | Showing::Source(_)
+                    | Showing::Diff(..)
+                    | Showing::Document(..),
+                )
+                | None => false,
             }
         })
     });
     let shown: SmallVec<[(PaneId, BufferId); 4]> = (layout.panes().iter())
         .filter_map(
             |(pane, target)| match target.active_text().map(|tab| tab.showing()) {
-                Some(Showing::Pages(text, ..)) => Some((pane, text.buffer())),
-                Some(Showing::Source(_) | Showing::Diff(..) | Showing::Document(..)) | None => None,
+                Some(Showing::Pages(text, _, _, PagesOf::Typst)) => Some((pane, text.buffer())),
+                Some(
+                    Showing::Pages(_, _, _, PagesOf::Latex)
+                    | Showing::Source(_)
+                    | Showing::Diff(..)
+                    | Showing::Document(..),
+                )
+                | None => None,
             },
         )
         .collect();
@@ -207,8 +247,8 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
 }
 
 /// Keys move by the host's lines and viewports; before the first draw or compile they wait.
-pub fn moved(view: &mut PagesState, typst: Option<&Typst>, motion: ReadMove) {
-    let Some(Compiled { stack, .. }) = typst.and_then(|typst| typst.pages.as_ref()) else {
+pub fn moved(view: &mut PagesState, stack: Option<&Stack>, motion: ReadMove) {
+    let Some(stack) = stack else {
         return;
     };
     match motion {
@@ -262,22 +302,106 @@ pub fn click(
 }
 
 /// The first error, else the first warning, opens at its place.
-pub fn goto_diagnostic(state: &mut State, pane: PaneId, out: &mut Vec<Effect>) {
-    let Some((text, _)) = state.layout.pages(pane) else {
-        return;
-    };
-    let Some(typst) = state.compiles.get(text.buffer()) else {
-        return;
-    };
-    let first = match (&typst.outcome, &typst.pages) {
-        (Outcome::Failed(errors), _) => &errors[0],
-        (Outcome::Pending | Outcome::Compiled, Some(Compiled { warnings, .. })) => {
-            match warnings.as_slice() {
-                [first, ..] => first,
-                [] => return,
-            }
+pub fn status(state: &State, pane: PaneId) -> Option<Status<'_>> {
+    let none: &[Diagnostic] = &[];
+    match state.layout.panes().get(pane)?.active_text()?.showing() {
+        Showing::Pages(text, _, _, PagesOf::Typst) => {
+            let typst = state.compiles.get(text.buffer())?;
+            let compiled = typst.pages.as_ref();
+            let drawn = match (compiled, &typst.outcome) {
+                (Some(_), _) => Drawn::Yes,
+                (None, Outcome::Pending) => Drawn::Waiting,
+                (None, Outcome::Compiled | Outcome::Failed(_)) => Drawn::No,
+            };
+            Some(match &typst.outcome {
+                Outcome::Failed(errors) => Status::Pages {
+                    errors,
+                    warnings: none,
+                    drawn,
+                    look: Look::Stale,
+                },
+                Outcome::Pending | Outcome::Compiled => Status::Pages {
+                    errors: none,
+                    warnings: compiled.map_or(none, |compiled| &compiled.warnings),
+                    drawn,
+                    look: Look::Current,
+                },
+            })
         }
-        (Outcome::Pending | Outcome::Compiled, None) => return,
+        Showing::Pages(text, _, _, PagesOf::Latex) => {
+            match (
+                &state.latex.tree,
+                &state.latex.mains.get(text.buffer())?.main,
+            ) {
+                (_, MainOf::Unknown) => return Some(Status::NoMain),
+                (_, MainOf::Unusable(bad)) => return Some(Status::Unusable(bad)),
+                (_, MainOf::Ambiguous(mains)) => return Some(Status::Ambiguous(mains)),
+                (_, MainOf::Finding) => return Some(Status::Finding),
+                (TreeState::Installing(progress), MainOf::Found(_)) => {
+                    return Some(Status::Installing(*progress));
+                }
+                (
+                    TreeState::Unknown | TreeState::Ready | TreeState::Failed(_),
+                    MainOf::Found(_),
+                ) => {}
+            }
+            let build = state.latex.build_of(text.buffer())?;
+            let drawn = match (&build.shown, &build.outcome) {
+                (Some(_), _) => Drawn::Yes,
+                (None, latex::Outcome::Pending) => Drawn::Waiting,
+                (None, latex::Outcome::Built | latex::Outcome::Failed(_)) => Drawn::No,
+            };
+            Some(match (&build.outcome, &build.shown) {
+                (latex::Outcome::Failed(errors), _) => Status::Pages {
+                    errors,
+                    warnings: none,
+                    drawn,
+                    look: Look::Stale,
+                },
+                (latex::Outcome::Pending | latex::Outcome::Built, Some(shown)) => Status::Pages {
+                    errors: &shown.latest().errors,
+                    warnings: &shown.latest().warnings,
+                    drawn,
+                    look: Look::Current,
+                },
+                (latex::Outcome::Pending | latex::Outcome::Built, None) => Status::Pages {
+                    errors: none,
+                    warnings: none,
+                    drawn,
+                    look: Look::Current,
+                },
+            })
+        }
+        Showing::Source(_) | Showing::Diff(..) | Showing::Document(..) => None,
+    }
+}
+
+pub fn goto_diagnostic(state: &mut State, pane: PaneId, out: &mut Vec<Effect>) {
+    let first = match status(state, pane) {
+        Some(Status::Pages {
+            errors: [first, ..],
+            ..
+        })
+        | Some(Status::Pages {
+            errors: [],
+            warnings: [first, ..],
+            ..
+        }) => first,
+        Some(
+            Status::Pages {
+                errors: [],
+                warnings: [],
+                ..
+            }
+            | Status::NoMain
+            | Status::Finding
+            | Status::Ambiguous(_)
+            | Status::Unusable(_)
+            | Status::Installing(_),
+        )
+        | None => {
+            return;
+        }
     };
     let (path, at) = match &first.origin {
         Origin::Span {
@@ -286,7 +410,7 @@ pub fn goto_diagnostic(state: &mut State, pane: PaneId, out: &mut Vec<Effect>) {
             ..
         } => (path.clone(), *start),
         Origin::Span {
-            file: file @ (SourceFile::Embedded(_) | SourceFile::Package(_)),
+            file: file @ (SourceFile::Embedded(_) | SourceFile::Package(_) | SourceFile::TexTree(_)),
             ..
         } => {
             return state.notice = Some(Notice::OutsideProject { file: file.clone() });

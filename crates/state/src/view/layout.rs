@@ -89,7 +89,7 @@ impl TabLayout for Layout {
 
     fn pages(&self, pane: PaneId) -> Option<(&TextView, &PagesState)> {
         match self.panes().get(pane)?.active_text()?.showing() {
-            Showing::Pages(text, state, _) => Some((text, state)),
+            Showing::Pages(text, state, _, _) => Some((text, state)),
             Showing::Source(_) | Showing::Diff(..) | Showing::Document(..) => None,
         }
     }
@@ -99,7 +99,7 @@ impl TabLayout for Layout {
         pane: PaneId,
     ) -> Option<(&mut TextView, &mut PagesState, BesideMut<'_, PagesSeen>)> {
         match self.find_pane(pane)?.active_text_mut()?.showing_mut() {
-            ShowingMut::Pages(text, state, beside) => Some((text, state, beside)),
+            ShowingMut::Pages(text, state, beside, _) => Some((text, state, beside)),
             ShowingMut::Source(_) | ShowingMut::Diff(..) | ShowingMut::Document(..) => None,
         }
     }

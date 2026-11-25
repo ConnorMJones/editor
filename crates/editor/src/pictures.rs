@@ -145,7 +145,8 @@ pub fn decoded(
         source: source.clone(),
         size,
     };
-    let mut pictures = pictures.borrow_mut();
+    let shared = pictures;
+    let mut pictures = shared.borrow_mut();
     let Pictures { frame, entries } = &mut *pictures;
     let frame = *frame;
     let same = |entry: &Entry| SourceKey::of(&entry.what) == source;
@@ -197,8 +198,17 @@ pub fn decoded(
         }) => return Some(image.clone()),
         Some(_) | None => {}
     }
+    drop(pictures);
+    cached(shared, what)
+}
+
+pub fn cached(pictures: &Rc<RefCell<Pictures>>, what: &Drawn) -> Option<Arc<RenderImage>> {
+    let source = SourceKey::of(what);
+    let mut pictures = pictures.borrow_mut();
+    let Pictures { frame, entries } = &mut *pictures;
+    let frame = *frame;
     (entries.values_mut())
-        .filter(|entry| same(entry))
+        .filter(|entry| SourceKey::of(&entry.what) == source)
         .find_map(|entry| match &entry.image {
             Decoded::Ready(image) => {
                 entry.drawn = frame;

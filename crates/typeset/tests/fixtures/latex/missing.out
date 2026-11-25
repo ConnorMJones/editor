@@ -1,0 +1,19 @@
+This is pdfTeX, Version 3.141592653-2.6-1.40.27 (TeX Live 2025/nixos.org) (preloaded format=pdflatex)
+ restricted \write18 enabled.
+entering extended mode
+LaTeX2e <2026-11-01>
+L3 programming layer <2026-09-09>
+(/TREE/texmf-var/tex/latex/edt/edt-hooks.tex)
+edt|close|/TREE/texmf-var/tex/latex/edt/edt-hooks.tex|0|
+edt|open|missing.tex|0|
+(./missing.tex
+edt|open|article.cls|2|
+(/TREE/texmf-dist/tex/latex/base//article.cls
+Document Class: article 2026-06-04 v1.4n Standard LaTeX document class
+edt|open|size10.clo|113|
+(/TREE/texmf-dist/tex/latex/base//size10.clo)
+edt|close|size10.clo|113|
+)
+edt|close|article.cls|2|
+edt|missing|missing.tex|3|nosuchpackage.sty
+

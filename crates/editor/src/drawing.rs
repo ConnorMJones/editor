@@ -32,7 +32,7 @@ use state::view::layout::PaneId;
 use state::view::tab::Tab;
 
 use crate::fonts::hsla;
-use crate::page_tiles::{PageOnScreen, TileShown, prefetch, tiles_for};
+use crate::page_tiles::{Content, PageOnScreen, TileShown, prefetch, tiles_for};
 use crate::pane_space;
 use crate::pictures::{Drawn, decoded, paint_picture};
 use crate::workspace::Workspace;
@@ -151,7 +151,7 @@ impl Element for DrawingElement {
         match neighbours {
             Some((document, first, last)) => {
                 for page in [first.checked_sub(1), Some(last + 1)].into_iter().flatten() {
-                    prefetch(&page_tiles, &weak, &document, page, cx);
+                    prefetch(&page_tiles, &weak, &document, Content::Document, page, cx);
                 }
             }
             None => {}
@@ -314,6 +314,7 @@ pub fn pages_wanted(
                 area.intersects(view).then(|| PageOnScreen {
                     document: pdf.document.clone(),
                     page: page as usize,
+                    content: Content::Document,
                     area: Bounds::new(
                         point(px(min.x), px(min.y)),
                         size(px(max.x - min.x), px(max.y - min.y)),

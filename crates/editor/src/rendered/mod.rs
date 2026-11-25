@@ -429,22 +429,29 @@ pub fn sync(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     }
 }
 
-/// The body of `pane`'s document or pages view: a list of blocks, or the pages under their
-/// diagnostics strip.
+/// The body of `pane`'s document or pages view: a list of blocks, or the pages with their
+/// diagnostics strip over the bottom.
 pub fn body(workspace: &Workspace, pane: PaneId, cx: &mut Context<Workspace>) -> AnyElement {
     match workspace.state.layout.pages(pane) {
-        Some((text, _)) => {
-            let header = (workspace.state.compiles.get(text.buffer()))
-                .and_then(|typst| pages::header(workspace, pane, typst, cx));
+        Some(_) => {
+            let strip = pages::header(workspace, pane, cx);
+            let backing = crate::fonts::hsla(workspace.theme.background);
             div()
                 .flex_1()
                 .min_h_0()
-                .flex()
-                .flex_col()
-                .children(header)
-                .child(div().flex_1().min_h_0().child(crate::sheet::SheetElement {
+                .relative()
+                .child(div().size_full().child(crate::sheet::SheetElement {
                     workspace: cx.entity(),
                     pane,
+                }))
+                .children(strip.map(|strip| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .bg(backing)
+                        .child(strip)
                 }))
                 .into_any_element()
         }

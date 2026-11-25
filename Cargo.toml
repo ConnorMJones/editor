@@ -45,6 +45,10 @@ kurbo = "0.13.1"
 # The annotations database; bundled so no system SQLite is needed.
 rusqlite = { version = "0.41.0", features = ["bundled"] }
 siphasher = "1.0.4"
+sha2 = "0.11.1"
+tar = "0.4.46"
+lzma-rust2 = { version = "0.25.0", default-features = false, features = ["std", "xz"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 ignore = "0.4.33"
 # Same version helix-core uses, so the tree keeps one copy.
 imara-diff = "0.2.0"

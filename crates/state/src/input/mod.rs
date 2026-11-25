@@ -58,12 +58,12 @@ pub fn context(state: &State) -> Context {
                 Some(Tab::Book(_)) => Context::Book,
                 Some(Tab::Text(text)) => match text.showing() {
                     Showing::Document(_, _, Beside::Alone) => Context::Document,
-                    Showing::Pages(_, _, Beside::Alone) => Context::Pages,
+                    Showing::Pages(_, _, Beside::Alone, _) => Context::Pages,
                     // Beside its rendering, the source takes the keys.
                     Showing::Source(_)
                     | Showing::Diff(..)
                     | Showing::Document(_, _, Beside::Source(..))
-                    | Showing::Pages(_, _, Beside::Source(..)) => mode_context(state),
+                    | Showing::Pages(_, _, Beside::Source(..), _) => mode_context(state),
                 },
                 None => mode_context(state),
             },

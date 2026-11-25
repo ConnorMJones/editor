@@ -127,7 +127,7 @@ pub fn into_focused(state: &State, at: Option<PanePoint>) -> Result<ImageInto, N
                         .unwrap_or(state.project.root.path())
                         .to_owned(),
                 }),
-                TextKind::Typst | TextKind::Code => Err(Notice::NoImagesHere),
+                TextKind::Typst | TextKind::Latex | TextKind::Code => Err(Notice::NoImagesHere),
             }
         }
         Some(Tab::Ink(InkTabs::Pdf(_)) | Tab::Image(_) | Tab::Book(_) | Tab::JsonCanvas(_))

@@ -1,0 +1,14 @@
+\makeatletter
+\def\edt@file{\ifx\CurrentFilePath\@empty\else\CurrentFilePath/\fi\CurrentFile}
+\def\edt@record#1#2{%
+  \begingroup
+  \set@display@protect
+  \let\MessageBreak\space
+  \immediate\write16{edt|#1|\edt@file|\the\inputlineno|#2\@empty}%
+  \endgroup}
+\AddToHook{file/before}{\edt@record{open}{}}
+\AddToHook{file/after}{\edt@record{close}{}}
+\expandafter\let\expandafter\edt@GenericWarning\csname GenericWarning \endcsname
+\expandafter\def\csname GenericWarning \endcsname#1#2{\edt@record{warning}{#2}\edt@GenericWarning{#1}{#2}}
+\def\@missingfileerror#1#2{\edt@record{missing}{#1.#2}\batchmode\read-1 to\edt@stop}
+\makeatother

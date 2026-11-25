@@ -20,6 +20,7 @@ use std::borrow::Cow;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow};
 use clap::Parser as _;
@@ -35,9 +36,11 @@ use model::scheme;
 use model::theme::Theme;
 use model::units::{Pt, Px};
 use state::job::JobResult;
+use state::render::latex::{LatexRuntime, Settings};
 use state::render::typeset::{Look, Request};
 use state::view::panes::{self as commands, Close};
 use state::{Launch, State, project::session, project::watch};
+use typeset::latex::fork::{LIBRARY_ENV, TexforkLibrary};
 use typeset::{FontSource, Typesetter};
 
 use crate::fonts::Fonts;
@@ -45,6 +48,7 @@ use crate::workspace::{Drag, SessionFile, TreeDrop, Workspace};
 
 #[cfg(any(debug_assertions, feature = "tracy"))]
 const LOG: &str = "info,simplecss=error";
+const TEXFORK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libtexfork.so"));
 
 /// Reports every allocation to tracy with up to 16 frames of callstack.
 #[cfg(feature = "tracy-alloc")]
@@ -113,6 +117,7 @@ fn main() -> anyhow::Result<()> {
     let prose = config.font.prose().family.clone();
     let (typeset_tx, typeset_rx) = std::sync::mpsc::channel::<Request>();
     let (typeset_done_tx, typeset_done_rx) = async_channel::unbounded::<JobResult>();
+    let latex_done_tx = typeset_done_tx.clone();
     // One thread owns the typesetter, so its fonts load once and its caches stay warm.
     std::thread::Builder::new()
         .name("typeset".to_owned())
@@ -134,6 +139,21 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .context("starting the typeset thread")?;
+    let cache = xdg_dir("XDG_CACHE_HOME", ".cache")?.join("edt");
+    let library = match std::env::var_os(LIBRARY_ENV) {
+        Some(path) => TexforkLibrary {
+            path: PathBuf::from(path),
+        },
+        None => TexforkLibrary::install(TEXFORK, &cache).context("installing libtexfork")?,
+    };
+    let latex = Arc::new(LatexRuntime::new(Settings {
+        tree_dir: xdg_dir("XDG_DATA_HOME", ".local/share")?.join("edt/texlive"),
+        builds_dir: cache.join("latex"),
+        mirror: config.latex.mirror.clone(),
+        default: config.latex.engine,
+        source: typeset::latex::programs::Source::from_env()?,
+        library,
+    }));
     let (changed_tx, changed_rx) = async_channel::unbounded::<Vec<PathBuf>>();
     let watcher = watch::start(move |paths| {
         // A closed channel means the window is gone; nothing left to notify.
@@ -243,6 +263,8 @@ fn main() -> anyhow::Result<()> {
                         shown_tab: None,
                         rendered: Default::default(),
                         typeset: typeset_tx,
+                        latex,
+                        latex_done: latex_done_tx,
                         pictures: Default::default(),
                         page_tiles: Default::default(),
                         window_height: window.viewport_size().height,

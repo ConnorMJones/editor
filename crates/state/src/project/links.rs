@@ -462,7 +462,7 @@ pub fn goto_file(state: &mut State, out: &mut Vec<Effect>) {
             let content = content.trim_end_matches(['\n', '\r']);
             link_at(content, (cursor - line_start).min(content.len()))
         }
-        TextKind::Typst | TextKind::Code => None,
+        TextKind::Typst | TextKind::Latex | TextKind::Code => None,
     };
     match link {
         Some(link) => {

@@ -12,6 +12,8 @@ workspace = true
 # Runs typeset requests in-process, for hosts and headless tests.
 typeset = ["dep:typeset"]
 integration = ["typeset"]
+# Runs the LaTeX runtime against real engines; needs EDT_TEX_BIN or a tree with binaries, and EDT_TEXFORK.
+tex = ["typeset"]
 
 [dependencies]
 git2.workspace = true
@@ -26,6 +28,7 @@ jsoncanvas.workspace = true
 panes.workspace = true
 library.workspace = true
 reader.workspace = true
+siphasher.workspace = true
 roxmltree.workspace = true
 simplecss.workspace = true
 model.workspace = true
@@ -51,6 +54,11 @@ grammars.workspace = true
 name = "integration"
 path = "tests/integration/main.rs"
 required-features = ["integration"]
+
+[[test]]
+name = "tex"
+path = "tests/tex/main.rs"
+required-features = ["tex"]
 
 [[bench]]
 name = "keystroke"

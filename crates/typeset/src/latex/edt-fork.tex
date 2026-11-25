@@ -1,0 +1,14 @@
+\makeatletter
+\newread\edt@fork
+\let\edt@stopping\@empty
+\def\edt@mark#1{%
+  \begingroup\endlinechar=-1 \catcode`\@=11
+  \openin\edt@fork=\edtforkdir/edt-checkpoint-#1.tex\relax
+  \ifeof\edt@fork\global\let\edt@marked\@empty\else\global\read\edt@fork to\edt@marked\fi
+  \closein\edt@fork\endgroup\edt@marked}
+\def\edt@stop{\global\let\edt@stopping\@@end}
+\AddToHook{para/begin}{\edt@stopping}
+\AddToHook{file/after}[edt]{\edt@mark{preamble}}
+\AddToHook{begindocument/end}{\RemoveFromHook{file/after}[edt]\edt@mark{document}}
+\AddToHook{shipout/after}{\edt@mark{page}}
+\makeatother

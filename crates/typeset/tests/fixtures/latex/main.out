@@ -1,0 +1,48 @@
+This is pdfTeX, Version 3.141592653-2.6-1.40.27 (TeX Live 2025/nixos.org) (preloaded format=pdflatex)
+ restricted \write18 enabled.
+entering extended mode
+LaTeX2e <2026-11-01>
+L3 programming layer <2026-09-09>
+(/TREE/texmf-var/tex/latex/edt/edt-hooks.tex)
+edt|close|/TREE/texmf-var/tex/latex/edt/edt-hooks.tex|0|
+edt|open|main.tex|0|
+(./main.tex
+edt|open|article.cls|2|
+(/TREE/texmf-dist/tex/latex/base//article.cls
+Document Class: article 2026-06-04 v1.4n Standard LaTeX document class
+edt|open|size10.clo|113|
+(/TREE/texmf-dist/tex/latex/base//size10.clo)
+edt|close|size10.clo|113|
+)
+edt|close|article.cls|2|
+edt|open|l3backend-pdftex.def|2|
+(/TREE/texmf-dist/tex/latex/l3kernel//l3backend-pdftex.def)
+edt|close|l3backend-pdftex.def|2|
+(./main.aux)
+edt|warning|main.tex|3|LaTeX Warning: Reference `missing' on page 1 undefined
+
+LaTeX Warning: Reference `missing' on page 1 undefined on input line 3.
+
+edt|warning|main.tex|3|LaTeX Warning: Citation `nobody' on page 1 undefined
+
+LaTeX Warning: Citation `nobody' on page 1 undefined on input line 3.
+
+edt|open|chapters/one.tex|4|
+(./chapters/one.tex
+./chapters/one.tex:3: Undefined control sequence.
+l.3 \undefinedmacro
+                    here.
+)
+edt|close|chapters/one.tex|4|
+
+Overfull \hbox (182.76158pt too wide) detected at line 5
+\OT1/cmr/m/n/10 This line is much too long for its box and will be overfull.
+[1{/TREE/texmf-var/fonts/map/pdftex/updmap//pdftex.map}] (./main.aux)
+edt|warning|main.tex|6|LaTeX Warning: There were undefined references
+
+LaTeX Warning: There were undefined references.
+
+ )
+(see the transcript file for additional information)</TREE/texmf-dist/fonts/type1/public/amsfonts/cm//cmbx10.pfb></TREE/texmf-dist/fonts/type1/public/amsfonts/cm//cmr10.pfb>
+Output written on main.pdf (1 page, 26251 bytes).
+Transcript written on main.log.

@@ -50,6 +50,7 @@ fn keystroke(c: &mut Criterion) {
             | Effect::WriteClipboard { .. }
             | Effect::ReadClipboard { .. }
             | Effect::ReadClipboardImage { .. }
+            | Effect::Latex(_)
             | Effect::OpenUrl(_) => {}
         }
     }

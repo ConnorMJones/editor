@@ -353,7 +353,7 @@ pub fn pane_text<'a>(
     Some(match tab.showing_mut() {
         ShowingMut::Source(view)
         | ShowingMut::Document(view, _, BesideMut::Source(..))
-        | ShowingMut::Pages(view, _, BesideMut::Source(..)) => Pointed {
+        | ShowingMut::Pages(view, _, BesideMut::Source(..), _) => Pointed {
             selection: &mut view.selection,
             scroll: &mut view.scroll,
             doc,
@@ -368,7 +368,7 @@ pub fn pane_text<'a>(
             right: diffview::right(buffer),
         },
         ShowingMut::Document(_, _, BesideMut::Alone)
-        | ShowingMut::Pages(_, _, BesideMut::Alone) => {
+        | ShowingMut::Pages(_, _, BesideMut::Alone, _) => {
             return None;
         }
     })

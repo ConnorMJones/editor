@@ -7,7 +7,7 @@ let
     "rust" "rust-format-args" "c" "cpp" "python" "javascript" "jsdoc" "typescript" "tsx"
     "go" "go-format-string" "lua" "lua-format-string" "luap" "zig" "bash" "nix" "toml" "yaml"
     "json" "markdown" "markdown_inline" "typst" "latex" "html" "css" "make" "dockerfile"
-    "gitcommit" "git-rebase" "gitignore" "git-config" "diff" "comment" "regex"
+    "gitcommit" "git-rebase" "gitignore" "git-config" "diff" "comment" "regex" "csv"
   ];
   grammars = builtins.filter (g: builtins.elem g.name wanted) config.grammar;
   fetch = g:

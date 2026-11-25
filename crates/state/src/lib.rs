@@ -40,6 +40,7 @@ use slotmap::SlotMap;
 use crate::git::stage;
 use crate::input::prompt;
 use crate::render::document::Documents;
+use crate::render::latex::Latex;
 use crate::render::pages::Compiles;
 use crate::render::typeset;
 
@@ -181,6 +182,7 @@ pub struct State {
     pub documents: Documents,
     /// Compiles of the buffers pages views show, while any is open.
     pub compiles: Compiles,
+    pub latex: Latex,
     /// Open paged documents and boards, as text has `buffers`.
     pub pageds: drawing::PagedFiles,
     pub boards: drawing::BoardFiles,
@@ -259,6 +261,7 @@ impl State {
             figures: typeset::Figures::new(look),
             documents: Documents::new(),
             compiles: Compiles::new(),
+            latex: Latex::new(),
             pageds: SlotMap::with_key(),
             boards: SlotMap::with_key(),
             pdfs: SlotMap::with_key(),
@@ -708,6 +711,7 @@ pub enum Effect {
     OpenUrl(String),
     /// The host answers with `JobResult::Typeset`.
     Typeset(typeset::Request),
+    Latex(render::latex::Request),
 }
 
 /// Brings everything derived from buffer text up to date; runs once after every event.

@@ -18,7 +18,10 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use kurbo::{Affine, BezPath, Rect};
 use model::geom::{Point, Surface};
 use model::sheet::{PageSize, Stack};
+use model::typeset::PageHash;
 use model::units::Rung;
+use siphasher::sip128::{Hasher128, SipHasher13};
+use std::hash::Hasher as _;
 
 pub mod revise;
 
@@ -263,6 +266,27 @@ impl Document {
             pages,
             texts,
         })
+    }
+
+    pub fn page_hashes(&self) -> Vec<PageHash> {
+        let _span = tracing::info_span!("pdf page hashes").entered();
+        (self.pdf.pages().iter())
+            .map(|page| {
+                let mut hasher = SipHasher13::new();
+                hasher.write(page.page_stream().unwrap_or_default());
+                let (width, height) = page.render_dimensions();
+                hasher.write_u32(width.to_bits());
+                hasher.write_u32(height.to_bits());
+                let resources = page.resources();
+                for name in resources.x_objects.keys() {
+                    match resources.get_x_object(&name) {
+                        Some(stream) => hasher.write(&stream.raw_data()),
+                        None => {}
+                    }
+                }
+                PageHash(hasher.finish128().as_u128())
+            })
+            .collect()
     }
 
     pub fn text(&self, page: usize) -> Option<&Arc<PageText>> {
