@@ -6,17 +6,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use helix_core::Rope;
 use model::latex::fork::{LineMark, PageCount};
 use model::latex::sources::{Class, EXTENSION, TexFile, lexical, mains_of, scan, source};
+use model::latex::synctex::{Fit, Place, SyncTex};
 use model::latex::{BadMain, InstallError, MAGIC_LINES, Magic, Main, Progress, magic};
 use model::sheet::Stack;
-use model::typeset::{Diagnostic, Origin, PageHash};
+use model::typeset::{Diagnostic, Origin, PageHash, PagePoint, Warning};
+use model::units::Pt;
 use reader::pdf::Document;
 use slotmap::SecondaryMap;
 
 use crate::job::Job;
 use crate::project::files::FileIndex;
+use crate::render::pages::{Locating, PagesSeen};
 use crate::text::buffer::BufferId;
 use crate::view::layout::{Pane, TabPane};
-use crate::view::tab::{PagesOf, Showing, TextTabs};
+use crate::view::tab::{BesideMut, PagesOf, Showing, ShowingMut, TextTabs};
 use crate::{Effect, State};
 
 pub const CLASS_LINES: usize = 50;
@@ -112,8 +115,9 @@ pub struct Built {
     pub pages: Vec<PageHash>,
     pub stack: Stack,
     pub errors: Vec<Diagnostic>,
-    pub warnings: Vec<Diagnostic>,
+    pub warnings: Vec<Warning>,
     pub reads: Vec<PathBuf>,
+    pub synctex: SyncTex,
 }
 
 pub enum Shown {
@@ -195,11 +199,15 @@ impl Latex {
         }
     }
 
-    pub fn build_of(&self, buffer: BufferId) -> Option<&LatexBuild> {
+    pub fn main_of(&self, buffer: BufferId) -> Option<&Main> {
         match &self.mains.get(buffer)?.main {
-            MainOf::Found(main) => self.builds.get(main),
+            MainOf::Found(main) => Some(main),
             MainOf::Unusable(_) | MainOf::Ambiguous(_) | MainOf::Finding | MainOf::Unknown => None,
         }
+    }
+
+    pub fn build_of(&self, buffer: BufferId) -> Option<&LatexBuild> {
+        self.builds.get(self.main_of(buffer)?)
     }
 
     pub fn stack(&self, buffer: BufferId) -> Option<&Stack> {
@@ -297,12 +305,30 @@ impl Shown {
         }
     }
 
-    pub fn page(&self, index: usize) -> Option<PageSource<'_>> {
-        match self {
-            Shown::Complete(built) => built.page(index),
+    pub fn builds(&self) -> impl Iterator<Item = &Built> {
+        let (newest, older) = match self {
+            Shown::Complete(built) => (built, None),
             Shown::Updating {
                 edited, previous, ..
-            } => (edited.page(index)).or_else(|| previous.as_ref()?.page(index)),
+            } => (edited, previous.as_ref()),
+        };
+        std::iter::once(newest).chain(older)
+    }
+
+    pub fn built(&self, index: usize) -> Option<&Built> {
+        self.builds().find(|built| index < built.pages.len())
+    }
+
+    pub fn page(&self, index: usize) -> Option<PageSource<'_>> {
+        self.built(index)?.page(index)
+    }
+
+    pub fn place(&self, file: &Path, line: u32) -> Option<Place> {
+        let mut places = (self.builds()).filter_map(|built| built.synctex.place(file, line));
+        let newest = places.next()?;
+        match newest.fit {
+            Fit::Exact => Some(newest),
+            Fit::Nearest => Some((places.find(|place| place.fit == Fit::Exact)).unwrap_or(newest)),
         }
     }
 
@@ -516,6 +542,42 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
             }
         }
     }
+    for pane in layout.panes_mut().map(|(_, pane)| pane) {
+        let Some(ShowingMut::Pages(text, view, beside, PagesOf::Latex)) =
+            pane.active_text_mut().map(TextTabs::showing_mut)
+        else {
+            continue;
+        };
+        let Some(shown) = latex
+            .build_of(text.buffer())
+            .and_then(|build| build.shown.as_ref())
+        else {
+            continue;
+        };
+        let buffer = &buffers[text.buffer()];
+        let rope = buffer.doc.text.slice(..);
+        let cursor = rope.char_to_line(text.selection.primary().cursor(rope));
+        // Beside the source the pages follow its cursor once per line it moves to.
+        let line = match (view.locating, beside) {
+            (Locating::Line(line), _) => line,
+            (Locating::Settled, BesideMut::Source(Some(seen), _)) if seen.cursor == cursor => {
+                continue;
+            }
+            (Locating::Settled, BesideMut::Source(seen, _)) => {
+                *seen = Some(PagesSeen { cursor });
+                cursor
+            }
+            (Locating::Settled, BesideMut::Alone) => continue,
+        };
+        match shown.place(&buffer.path, line as u32 + 1) {
+            Some(place) => view.show(PagePoint {
+                page: place.page,
+                x: Pt(place.x),
+                y: Pt(place.y),
+            }),
+            None => view.locating = Locating::Settled,
+        }
+    }
 }
 
 pub fn scanned(state: &mut State, files: Vec<(PathBuf, TexFile)>) {
@@ -600,7 +662,7 @@ mod runtime {
     use typeset::latex::build::{
         self, BuildEvent, EngineSession, Job, Outcome, Output, UnsavedText,
     };
-    use typeset::latex::fork::{Still, TexforkLibrary};
+    use typeset::latex::fork::{BuildFolder, Still, TexforkLibrary};
     use typeset::latex::programs::{Programs, Source};
     use typeset::latex::tree::{ProvideError, Tree};
 
@@ -610,7 +672,7 @@ mod runtime {
 
     pub struct Settings {
         pub tree_dir: PathBuf,
-        pub builds_dir: PathBuf,
+        pub builds: BuildFolder,
         pub mirror: Mirror,
         pub default: Engine,
         pub source: Source,
@@ -665,9 +727,7 @@ mod runtime {
                     let job = Job {
                         main: request.main.clone(),
                         default: settings.default,
-                        out: settings
-                            .builds_dir
-                            .join(format!("{:016x}", hasher.finish())),
+                        out: settings.builds.child(&format!("{:016x}", hasher.finish())),
                         unsaved: (request.unsaved.iter())
                             .map(|buffer| UnsavedText {
                                 file: buffer.file.clone(),
@@ -836,6 +896,7 @@ mod runtime {
             errors: output.errors,
             warnings: output.warnings,
             reads: output.reads,
+            synctex: output.synctex,
         })
     }
 }

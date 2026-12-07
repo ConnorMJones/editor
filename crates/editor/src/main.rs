@@ -40,7 +40,7 @@ use state::render::latex::{LatexRuntime, Settings};
 use state::render::typeset::{Look, Request};
 use state::view::panes::{self as commands, Close};
 use state::{Launch, State, project::session, project::watch};
-use typeset::latex::fork::{LIBRARY_ENV, TexforkLibrary};
+use typeset::latex::fork::{BuildFolder, LIBRARY_ENV, TexforkLibrary};
 use typeset::{FontSource, Typesetter};
 
 use crate::fonts::Fonts;
@@ -148,7 +148,7 @@ fn main() -> anyhow::Result<()> {
     };
     let latex = Arc::new(LatexRuntime::new(Settings {
         tree_dir: xdg_dir("XDG_DATA_HOME", ".local/share")?.join("edt/texlive"),
-        builds_dir: cache.join("latex"),
+        builds: BuildFolder::new(cache.join("latex")).context("the LaTeX build folder")?,
         mirror: config.latex.mirror.clone(),
         default: config.latex.engine,
         source: typeset::latex::programs::Source::from_env()?,

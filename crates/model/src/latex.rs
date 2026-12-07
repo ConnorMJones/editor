@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 pub mod fork;
 pub mod sources;
+pub mod synctex;
 
 pub const DEFAULT_MIRROR: &str = "https://mirror.ctan.org/systems/texlive/tlnet/";
 pub const MAGIC_LINES: usize = 20;

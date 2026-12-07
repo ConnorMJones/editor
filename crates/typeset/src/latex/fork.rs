@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -27,6 +29,10 @@ pub const RUN_LIMIT: Duration = Duration::from_secs(120);
 pub const HELLO_LIMIT: Duration = Duration::from_secs(10);
 pub const POLL: Duration = Duration::from_millis(10);
 pub const BUDGET: usize = 32;
+pub const SOCKETS_ENV: &str = "XDG_RUNTIME_DIR";
+pub const SOCKET_PATH_LIMIT: usize = 108;
+
+static SESSIONS: AtomicU64 = AtomicU64::new(0);
 
 pub struct Session {
     events: Receiver<Event>,
@@ -36,6 +42,7 @@ pub struct Session {
     root: Child,
     budget: usize,
     out: PathBuf,
+    socket: PathBuf, // private: `Drop` wakes the listener through it and removes it.
     last_complete: AuxFiles, // private: it must hold the aux files of the last finished run. Only a finished run replaces it.
     run: RunId, // private: only processes of this run may continue. Superseding moves it on, so orphans of a killed run stop.
     next: u64,
@@ -63,6 +70,9 @@ enum Event {
     Report(usize, Report),
     Closed(usize),
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildFolder(PathBuf); // private: the engine runs in the project folder, so a relative build folder would resolve there instead.
 
 pub struct TexforkLibrary {
     pub path: PathBuf,
@@ -106,6 +116,10 @@ pub enum ForkError {
     Separator { root: PathBuf, out: PathBuf },
     #[error("the engine did not load {}; it may be statically linked", .library.display())]
     NotPreloaded { library: PathBuf },
+    #[error("{} is too long for a socket path", .path.display())]
+    SocketPath { path: PathBuf },
+    #[error("the build folder {} must be an absolute path", .path.display())]
+    RelativeFolder { path: PathBuf },
 }
 
 pub struct Start<'a> {
@@ -113,7 +127,7 @@ pub struct Start<'a> {
     pub programs: &'a Programs,
     pub library: &'a Path,
     pub main: &'a Main,
-    pub out: &'a Path,
+    pub out: &'a BuildFolder,
     pub engine: Engine,
     pub every: Duration,
     pub resume: Resume,
@@ -132,6 +146,39 @@ enum Run {
     PagesSoFar(PageCount),
     Ended,
     Failed(Failure),
+}
+
+impl BuildFolder {
+    pub fn new(path: PathBuf) -> Result<BuildFolder, ForkError> {
+        match path.components().next() {
+            Some(Component::RootDir) => Ok(BuildFolder(path)),
+            Some(_) | None => Err(ForkError::RelativeFolder { path }),
+        }
+    }
+
+    pub fn child(&self, name: &str) -> BuildFolder {
+        BuildFolder(self.0.join(name))
+    }
+}
+
+impl std::ops::Deref for BuildFolder {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for BuildFolder {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for BuildFolder {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.0.as_os_str()
+    }
 }
 
 impl TexforkLibrary {
@@ -208,25 +255,37 @@ impl Session {
     ) -> Result<(Session, Ran), ForkError> {
         let _span =
             tracing::info_span!("latex fork start", main = %start.main.file().display()).entered();
+        let out: &Path = start.out;
         let io = |path: &Path| {
             let path = path.to_owned();
             move |reason| ForkError::Io { path, reason }
         };
-        std::fs::create_dir_all(start.out.join(PAGES_SO_FAR))
-            .map_err(io(&start.out.join(PAGES_SO_FAR)))?;
-        let fork_hooks = start.out.join(HOOKS);
+        std::fs::create_dir_all(out.join(PAGES_SO_FAR)).map_err(io(&out.join(PAGES_SO_FAR)))?;
+        let fork_hooks = out.join(HOOKS);
         std::fs::write(&fork_hooks, FORK_HOOKS).map_err(io(&fork_hooks))?;
-        let records = start.out.join(hooks::FILE);
+        let records = out.join(hooks::FILE);
         std::fs::write(&records, hooks::HOOKS).map_err(io(&records))?;
         for (marker, _) in MARKS {
-            let path = start.out.join(marker);
+            let path = out.join(marker);
             std::fs::write(&path, "").map_err(io(&path))?;
         }
-        let stop = start.out.join(STOP);
+        let stop = out.join(STOP);
         std::fs::write(&stop, STOP_TEXT).map_err(io(&stop))?;
-        let terminal = start.out.join(TERMINAL);
+        let terminal = out.join(TERMINAL);
         let terminal_file = std::fs::File::create(&terminal).map_err(io(&terminal))?;
-        let socket = start.out.join("edt-fork.socket");
+        let sockets = match std::env::var_os(SOCKETS_ENV) {
+            Some(dir) => PathBuf::from(dir).join("edt"),
+            None => std::env::temp_dir().join(format!("edt-{}", unsafe { libc::geteuid() })),
+        };
+        std::fs::create_dir_all(&sockets).map_err(io(&sockets))?;
+        std::fs::set_permissions(&sockets, std::fs::Permissions::from_mode(0o700))
+            .map_err(io(&sockets))?;
+        let session = SESSIONS.fetch_add(1, Ordering::Relaxed);
+        let socket = sockets.join(format!("texfork-{}-{session}.sock", std::process::id()));
+        match socket.as_os_str().len() {
+            length if length < SOCKET_PATH_LIMIT => {}
+            _ => return Err(ForkError::SocketPath { path: socket }),
+        }
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).map_err(io(&socket))?;
         let (sender, events) = mpsc::channel();
@@ -261,19 +320,18 @@ impl Session {
         });
         let input = format!(
             "\\def\\edtforkdir{{{}}}\\input{{{}}}\\input{{{}}}\\input{{{}}}",
-            start.out.display(),
+            out.display(),
             fork_hooks.display(),
             records.display(),
             start.main.relative().display()
         );
-        let roots = std::env::join_paths([start.main.root(), start.out]).map_err(|_| {
-            ForkError::Separator {
+        let roots =
+            std::env::join_paths([start.main.root(), out]).map_err(|_| ForkError::Separator {
                 root: start.main.root().to_owned(),
-                out: start.out.to_owned(),
-            }
-        })?;
+                out: out.to_owned(),
+            })?;
         let resume = serde_json::to_string(&start.resume).map_err(|error| ForkError::Io {
-            path: start.out.to_owned(),
+            path: out.to_owned(),
             reason: error.into(),
         })?;
         let mut command = Command::new(start.programs.path(start.engine.program()));
@@ -281,7 +339,7 @@ impl Session {
             .current_dir(start.main.root())
             .envs(start.tree.env())
             .env("PATH", start.programs.dir())
-            .env("TEXMFOUTPUT", start.out)
+            .env("TEXMFOUTPUT", out)
             .env("max_print_line", "100000")
             .env("SOURCE_DATE_EPOCH", SOURCE_DATE)
             .env("FORCE_SOURCE_DATE", "1")
@@ -299,7 +357,7 @@ impl Session {
                 "-synctex=-1",
                 "-recorder",
             ])
-            .arg(format!("-output-directory={}", start.out.display()))
+            .arg(format!("-output-directory={}", out.display()))
             .arg(format!("-jobname={}", start.main.job()))
             .stdin(Stdio::null())
             .stdout(terminal_file)
@@ -317,7 +375,7 @@ impl Session {
             }
         }
         command.arg(input);
-        let last_complete = AuxFiles::take(start.out)?;
+        let last_complete = AuxFiles::take(out)?;
         let began = Instant::now();
         let root = command.spawn().map_err(io(start.programs.dir()))?;
         let mut session = Session {
@@ -327,7 +385,8 @@ impl Session {
             open: HashMap::new(),
             root,
             budget: BUDGET,
-            out: start.out.to_owned(),
+            out: out.to_owned(),
+            socket,
             last_complete,
             run: FIRST_RUN,
             next: FIRST_RUN.0,
@@ -568,6 +627,9 @@ impl Drop for Session {
         }
         let _ = self.root.kill();
         let _ = self.root.wait();
+        drop(std::mem::replace(&mut self.events, mpsc::channel().1));
+        let _ = UnixStream::connect(&self.socket);
+        let _ = std::fs::remove_file(&self.socket);
     }
 }
 

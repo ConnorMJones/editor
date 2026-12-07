@@ -2,13 +2,16 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+use model::geom::Point;
 use model::latex::Main;
-use model::sheet::Stack;
+use model::latex::synctex::{BP_PER_PT, SP_PER_PT, SyncTex, parse};
+use model::sheet::{PageIndex, Stack, Viewport};
 use model::typeset::{Diagnostic, Origin};
+use model::units::Px;
 use reader::pdf::Document;
 use state::render::latex::{self, BuildRequest, Built, Done, Request, Shown, Step};
-use state::render::pages::{Drawn, Look, Status, status};
-use state::view::layout::TabPane;
+use state::render::pages::{self, Drawn, Look, Status, status};
+use state::view::layout::{TabLayout, TabPane};
 
 use crate::harness::Harness;
 use crate::pdf::write_pdf;
@@ -76,6 +79,7 @@ fn built(dir: &Path, errors: Vec<Diagnostic>) -> Built {
         errors,
         warnings: Vec::new(),
         reads: Vec::new(),
+        synctex: SyncTex::default(),
     }
 }
 
@@ -457,4 +461,61 @@ fn a_new_input_is_found_once_the_document_changes() {
     h.changed(vec![main.canonicalize().unwrap()]);
     let mains: Vec<&Main> = builds(&h).iter().map(|build| &build.main).collect();
     assert_eq!(mains, [&main_of(dir.path(), "main.tex")]);
+}
+
+const TWO_PAGES: &str =
+    "\\documentclass{article}\n\\begin{document}\nHi\n\\newpage\nThere\n\\end{document}\n";
+
+fn synced(dir: &Path, main: &Main) -> Built {
+    let sp = |bp: f32| (bp / BP_PER_PT * SP_PER_PT) as i64;
+    let line = |page: usize, line: u32, y: f32| {
+        let (x, y, width, height) = (sp(72.0), sp(y), sp(300.0), sp(8.0));
+        format!("{{{page}\n(1,{line}:{x},{y}:{width},{height},0\nx1,{line}:{x},{y}\n)\n}}{page}\n")
+    };
+    let text = format!(
+        "SyncTeX Version:1\nInput:1:{}\nUnit:1\nContent:\n{}{}",
+        main.file().display(),
+        line(1, 3, 100.0),
+        line(2, 5, 300.0)
+    );
+    Built {
+        synctex: parse(&text),
+        ..built(dir, Vec::new())
+    }
+}
+
+#[test]
+fn split_pages_follow_the_cursor_to_its_line() {
+    let (dir, mut h) = project(&[("main.tex", TWO_PAGES)]);
+    h.keys(":o main.tex<ret>zv");
+    let pane = h.state.layout.focus();
+    let main = main_of(dir.path(), "main.tex");
+    answer(&mut h, Step::Complete(synced(dir.path(), &main)));
+    h.keys("5gg");
+    let centre = h.state.layout.pages(pane).unwrap().1.view.centre;
+    assert_eq!(centre.page.0, 1);
+    assert!((centre.at.y - 300.0).abs() < 0.01, "{centre:?}");
+    h.keys("3gg");
+    let centre = h.state.layout.pages(pane).unwrap().1.view.centre;
+    assert_eq!(centre.page.0, 0);
+}
+
+#[test]
+fn a_click_on_the_pages_opens_the_line_that_drew_it() {
+    let (dir, mut h) = project(&[("main.tex", TWO_PAGES)]);
+    h.keys(":o main.tex<ret>zr");
+    let pane = h.state.layout.focus();
+    let main = main_of(dir.path(), "main.tex");
+    answer(&mut h, Step::Complete(synced(dir.path(), &main)));
+    let viewport = Viewport::new(Px(600.0), Px(800.0)).unwrap();
+    let view = h.state.layout.pages(pane).unwrap().1.view;
+    let stack = h.state.latex.builds[&main].shown.as_ref().unwrap().stack();
+    let at = (view
+        .frame(stack, viewport)
+        .page(stack, PageIndex(0))
+        .to_pane)
+        .apply(Point::new(150.0, 97.0));
+    h.run(|state, out| pages::click(state, pane, at, viewport, out));
+    assert_eq!(h.focused_path(), Some(main.file().to_owned()));
+    assert_eq!(h.cursor_line(), 2, "line 3 drew the text under the click");
 }

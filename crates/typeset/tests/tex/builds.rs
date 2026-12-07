@@ -2,11 +2,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use model::latex::fork::PageCount;
+use model::latex::synctex::SourceLine;
 use model::latex::{Engine, Main};
 use model::typeset::PageHash;
 use reader::pdf::Document;
 use typeset::latex::build::{self, BuildEvent, EngineSession, Job, Outcome, Output, UnsavedText};
-use typeset::latex::fork::Still;
+use typeset::latex::fork::{BuildFolder, Still};
 
 use crate::fork::{PAPER, prose};
 use crate::tex;
@@ -17,7 +18,7 @@ pub fn job(root: &Path, unsaved: Vec<UnsavedText>, visible: Option<PageCount>) -
     Job {
         main: Main::of(root.join("main.tex")).unwrap(),
         default: Engine::PdfTex,
-        out: root.join("out"),
+        out: BuildFolder::new(root.join("out")).unwrap(),
         unsaved,
         cursor: None,
         visible,
@@ -73,7 +74,8 @@ fn a_forward_reference_reruns_until_it_settles() {
     );
     assert!(
         (first.warnings.iter()).all(|warning| {
-            !warning.message.contains("may have changed") && !warning.message.contains("undefined")
+            !warning.diagnostic.message.contains("may have changed")
+                && !warning.diagnostic.message.contains("undefined")
         }),
         "the last pass settles the references: {:?}",
         first.warnings
@@ -145,4 +147,68 @@ fn pages_so_far_arrive_before_the_full_build() {
         hashes(&so_far.pdf).len() < hashes(&full.pdf).len(),
         "the pages so far stop soon after the visible page"
     );
+}
+
+pub const SYNCED: &str = r"\documentclass{article}
+\begin{document}
+Quokka opens the first page.
+\newpage
+A filler paragraph.
+
+Narwhal sits on the second page.
+\input{part}
+\end{document}
+";
+
+#[test]
+fn synctex_joins_source_lines_to_the_glyphs_they_drew() {
+    for engine in Engine::ALL {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, part) = (dir.path().join("main.tex"), dir.path().join("part.tex"));
+        std::fs::write(&main, SYNCED).unwrap();
+        std::fs::write(&part, "Text before.\n\nAxolotl comes from a part.\n").unwrap();
+        let unsaved = vec![UnsavedText {
+            file: part.clone(),
+            text: "Unsaved text before.\n\nAxolotl comes from a part.\n".into(),
+        }];
+        let output = run(
+            &Job {
+                default: engine,
+                ..job(dir.path(), unsaved, None)
+            },
+            &mut None,
+            &mut Vec::new(),
+        );
+        let document = Arc::new(Document::open(Arc::from(output.pdf)).unwrap());
+        for (word, file, line, page) in [
+            ("Quokka", &main, 3, 0),
+            ("Narwhal", &main, 7, 1),
+            ("Axolotl", &part, 3, 1),
+        ] {
+            let text = document.read_text(page).unwrap();
+            let byte = text
+                .text
+                .find(word)
+                .unwrap_or_else(|| panic!("{word} is on page {page}"));
+            let chars = text.chars_in(byte..byte + 1);
+            let quad = text.chars[chars.start].quad;
+            let x = quad.iter().map(|corner| corner.x).sum::<f32>() / 4.0;
+            let y = quad.iter().map(|corner| corner.y).sum::<f32>() / 4.0;
+            assert_eq!(
+                output.synctex.source(page, x, y),
+                Some(SourceLine {
+                    file: file.clone(),
+                    line,
+                }),
+                "{engine:?}: a click on {word} leads to its line"
+            );
+            let place = output.synctex.place(file, line).unwrap();
+            assert_eq!(place.page, page, "{engine:?}: {word}'s line is on its page");
+            assert!(
+                (place.y - y).abs() < 4.0,
+                "{engine:?}: {word}'s line is placed at {} on a page where it shows at {y}",
+                place.y
+            );
+        }
+    }
 }

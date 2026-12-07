@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use model::latex::{DEFAULT_MIRROR, Engine, Main, Mirror};
 use typeset::latex::build::{self, Job, Outcome};
-use typeset::latex::fork::Still;
+use typeset::latex::fork::{BuildFolder, Still};
 use typeset::latex::programs::{Programs, Source};
 use typeset::latex::tree::Tree;
 
@@ -56,7 +56,7 @@ pub fn tex() -> &'static Tex {
             let job = Job {
                 main: Main::of(dir.path().join("main.tex")).unwrap(),
                 default: engine,
-                out: dir.path().join("out"),
+                out: BuildFolder::new(dir.path().join("out")).unwrap(),
                 unsaved: Vec::new(),
                 cursor: None,
                 visible: None,

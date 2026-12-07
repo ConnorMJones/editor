@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use model::color::{Base16, Palette, Rgb};
 pub use model::typeset::{
     Compilation, Diagnostic, Diagnostics, Display, DocumentError, Jump, LineColumn, Origin,
-    PackageFile, PageHash, PageInfo, PagePoint, Pages, SourceFile, Svg,
+    PackageFile, PageHash, PageInfo, PagePoint, Pages, SourceFile, Svg, Warning, WarningKind,
 };
 pub use model::units::{Pt, Px};
 use typst::diag::{FileError, SourceDiagnostic, Warned};
@@ -327,7 +327,7 @@ impl Typesetter {
                 .take(drawn.len())
                 .map(|(index, page)| (index, page_svg(page)))
                 .collect();
-            let warnings = self.diagnostics(&warnings);
+            let warnings = self.warnings(&warnings);
             // The main source as compiled; the world's slots move on with the next root.
             let source = self
                 .world
@@ -427,7 +427,7 @@ impl Typesetter {
         typst_pdf::pdf(&document.output, &typst_pdf::PdfOptions::default()).map_err(|errors| {
             DocumentError::Compile(Diagnostics {
                 errors: self.diagnostics(&errors),
-                warnings: self.diagnostics(&document.warnings),
+                warnings: self.warnings(&document.warnings),
             })
         })
     }
@@ -491,9 +491,18 @@ impl Typesetter {
             )),
             Err(errors) => Err(DocumentError::Compile(Diagnostics {
                 errors: self.diagnostics(&errors),
-                warnings: self.diagnostics(&warnings),
+                warnings: self.warnings(&warnings),
             })),
         }
+    }
+
+    fn warnings(&self, warnings: &[SourceDiagnostic]) -> Vec<Warning> {
+        (self.diagnostics(warnings).into_iter())
+            .map(|diagnostic| Warning {
+                kind: WarningKind::General,
+                diagnostic,
+            })
+            .collect()
     }
 
     fn diagnostics(&self, diagnostics: &[SourceDiagnostic]) -> Vec<Diagnostic> {

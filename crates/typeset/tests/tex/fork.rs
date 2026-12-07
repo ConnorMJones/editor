@@ -8,7 +8,7 @@ use model::latex::{Engine, Main, Program};
 use model::typeset::PageHash;
 use reader::pdf::Document;
 use tempfile::TempDir;
-use typeset::latex::fork::{AuxFiles, Checkpoints, Session, Start, Still, TERMINAL};
+use typeset::latex::fork::{AuxFiles, BuildFolder, Checkpoints, Session, Start, Still, TERMINAL};
 
 use crate::{Tex, tex};
 
@@ -68,7 +68,7 @@ pub struct Outputs {
 pub struct Project {
     pub dir: TempDir,
     pub root: PathBuf,
-    pub out: PathBuf,
+    pub out: BuildFolder,
     pub main: Main,
     pub engine: Engine,
 }
@@ -133,7 +133,10 @@ pub fn pages(tex: &Tex, engine: Engine, file: &Path) -> Vec<PageHash> {
 impl Project {
     pub fn new(files: &[(&str, String)], engine: Engine) -> Project {
         let dir = tempfile::tempdir().unwrap();
-        let (root, out) = (dir.path().join("p"), dir.path().join("o"));
+        let (root, out) = (
+            dir.path().join("p"),
+            BuildFolder::new(dir.path().join("o")).unwrap(),
+        );
         std::fs::create_dir_all(&root).unwrap();
         for (name, text) in files {
             std::fs::write(root.join(name), text).unwrap();
@@ -235,4 +238,33 @@ fn a_resumed_run_matches_a_fresh_one() {
             panic!("{differing:?} differ; kept in {}", kept.display());
         }
     }
+}
+
+#[test]
+fn a_dropped_session_leaves_no_thread_or_socket_behind() {
+    let tex = tex();
+    let project = Project::new(&[("main.tex", prose(PAPER, 2))], Engine::PdfTex);
+    let threads = || std::fs::read_dir("/proc/self/task").unwrap().count();
+    let sockets = || {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(|dir| PathBuf::from(dir).join("edt"))
+            .unwrap_or_else(|| std::env::temp_dir().join("edt"));
+        let mine = format!("texfork-{}-", std::process::id());
+        (std::fs::read_dir(dir).into_iter().flatten().flatten())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&mine))
+            .count()
+    };
+    drop(project.session(tex, Checkpoints::On, Resume::default()));
+    std::thread::sleep(Duration::from_millis(200));
+    let (before, sockets_before) = (threads(), sockets());
+    for _ in 0..3 {
+        drop(project.session(tex, Checkpoints::On, Resume::default()));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        threads() <= before,
+        "{} threads after, {before} before",
+        threads()
+    );
+    assert_eq!(sockets(), sockets_before);
 }

@@ -7,7 +7,7 @@ use model::latex::{DEFAULT_MIRROR, Engine, Main, Mirror};
 use state::render::latex::{
     self, BuildRequest, Done, LatexRuntime, Request, Settings, Step, UnsavedBuffer,
 };
-use typeset::latex::fork::{LIBRARY_ENV, TexforkLibrary};
+use typeset::latex::fork::{BuildFolder, LIBRARY_ENV, TexforkLibrary};
 use typeset::latex::programs::Source;
 
 pub const TREE_ENV: &str = "EDT_TEX_TREE";
@@ -22,7 +22,7 @@ pub fn runtime(builds: &Path) -> LatexRuntime {
         .unwrap_or_else(|| panic!("the tex tests need {LIBRARY_ENV} set"));
     LatexRuntime::new(Settings {
         tree_dir,
-        builds_dir: builds.to_owned(),
+        builds: BuildFolder::new(builds.to_owned()).unwrap(),
         mirror: Mirror::try_from(DEFAULT_MIRROR.to_owned()).unwrap(),
         default: Engine::PdfTex,
         source: Source::from_env().expect("the engines exist"),

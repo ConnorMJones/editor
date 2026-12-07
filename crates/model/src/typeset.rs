@@ -45,7 +45,7 @@ impl std::fmt::Debug for Svg {
 pub struct Pages {
     pub pages: Vec<PageInfo>,
     pub drawn: Vec<(usize, Svg)>,
-    pub warnings: Vec<Diagnostic>,
+    pub warnings: Vec<Warning>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -89,6 +89,19 @@ pub struct Diagnostic {
     pub hints: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WarningKind {
+    References,
+    General,
+    Layout,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub kind: WarningKind,
+    pub diagnostic: Diagnostic,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
     Detached,
@@ -126,7 +139,7 @@ pub struct LineColumn {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostics {
     pub errors: Vec<Diagnostic>,
-    pub warnings: Vec<Diagnostic>,
+    pub warnings: Vec<Warning>,
 }
 
 #[derive(Clone, Debug, thiserror::Error)]

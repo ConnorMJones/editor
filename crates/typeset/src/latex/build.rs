@@ -6,11 +6,12 @@ use std::time::Duration;
 use model::latex::fork::{
     DEFAULT_EVERY_MS, LineMark, PAGES_SO_FAR, PageCount, Resume, UnsavedCopy, UnsavedFiles,
 };
+use model::latex::synctex::{self, SyncTex};
 use model::latex::{Engine, MAGIC_LINES, Magic, Main, Program, Wanted, magic};
-use model::typeset::{Diagnostic, LineColumn, Origin, SourceFile};
+use model::typeset::{Diagnostic, LineColumn, Origin, SourceFile, Warning};
 
 use crate::latex::fork::{
-    self, AuxFiles, Checkpoints, End, ForkError, Session, Start, Still, TERMINAL,
+    self, AuxFiles, BuildFolder, Checkpoints, End, ForkError, Session, Start, Still, TERMINAL,
 };
 use crate::latex::hooks::{self, Report};
 use crate::latex::programs::Programs;
@@ -24,7 +25,7 @@ pub const UNSAVED: &str = "edt-unsaved";
 pub struct Job {
     pub main: Main,
     pub default: Engine,
-    pub out: PathBuf,
+    pub out: BuildFolder,
     pub unsaved: Vec<UnsavedText>,
     pub cursor: Option<LineMark>,
     pub visible: Option<PageCount>,
@@ -56,8 +57,9 @@ pub struct Output {
     pub engine: Engine,
     pub pdf: Vec<u8>,
     pub errors: Vec<Diagnostic>,
-    pub warnings: Vec<Diagnostic>,
+    pub warnings: Vec<Warning>,
     pub reads: Vec<PathBuf>,
+    pub synctex: SyncTex,
     pub passes: u8,
 }
 
@@ -91,6 +93,7 @@ struct Collected {
     report: Report,
     pdf: Option<Vec<u8>>,
     reads: Vec<PathBuf>,
+    synctex: SyncTex,
 }
 
 pub fn build(
@@ -185,6 +188,7 @@ pub fn build(
                     report,
                     pdf: Some(pdf),
                     reads,
+                    synctex,
                     ..
                 }) => event(BuildEvent::PagesSoFar(Output {
                     engine,
@@ -192,6 +196,7 @@ pub fn build(
                     errors: report.errors,
                     warnings: report.warnings,
                     reads,
+                    synctex,
                     passes,
                 })),
                 Ok(Collected { pdf: None, .. }) => {
@@ -247,6 +252,7 @@ pub fn build(
             mut report,
             pdf,
             reads,
+            synctex,
         } = collect(tree, programs, job, engine, &job.out)?;
         match report.wanted.as_slice() {
             [] => {}
@@ -343,6 +349,7 @@ pub fn build(
                     errors: report.errors,
                     warnings: report.warnings,
                     reads: reads.into_iter().chain(bibliographies).collect(),
+                    synctex,
                     passes,
                 };
                 match rerun {
@@ -421,10 +428,21 @@ fn collect(
         .collect();
     reads.sort_unstable();
     reads.dedup();
+    let copies = job.out.join(UNSAVED);
+    let mut synctex = std::fs::read_to_string(dir.join(format!("{stem}.synctex")))
+        .map(|text| synctex::parse(&text))
+        .unwrap_or_default();
+    for (_, path) in &mut synctex.inputs {
+        match path.strip_prefix(&copies) {
+            Ok(inside) => *path = job.main.root().join(inside),
+            Err(_) => {}
+        }
+    }
     Ok(Collected {
         terminal,
         report,
         pdf,
         reads,
+        synctex,
     })
 }

@@ -11,6 +11,7 @@ use model::notice::Notice;
 use model::sheet::{PageSize, Stack};
 use model::typeset::{
     Compilation, Diagnostic, DocumentError, Jump, Origin, PageHash, PagePoint, SourceFile, Svg,
+    Warning,
 };
 use model::units::Pt;
 use slotmap::SlotMap;
@@ -193,7 +194,7 @@ pub struct Compiled {
     pub pages: Vec<TypstPage>,
     /// The pages' sizes stacked, in step with `pages`.
     pub stack: Stack,
-    pub warnings: Vec<Diagnostic>,
+    pub warnings: Vec<Warning>,
 }
 
 pub struct TypstPage {

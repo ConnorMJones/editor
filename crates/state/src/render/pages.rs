@@ -11,7 +11,7 @@ use model::job::Busy;
 use model::latex::{BadMain, Progress};
 use model::notice::Notice;
 use model::sheet::{Measure, PageIndex, SheetView, Spot, Stack, Viewport};
-use model::typeset::{Diagnostic, LineColumn, Origin, PagePoint, SourceFile};
+use model::typeset::{Diagnostic, LineColumn, Origin, PagePoint, SourceFile, Warning};
 use model::units::Pt;
 use slotmap::SecondaryMap;
 
@@ -57,7 +57,7 @@ pub struct PagesSeen {
 pub enum Status<'a> {
     Pages {
         errors: &'a [Diagnostic],
-        warnings: &'a [Diagnostic],
+        warnings: &'a [Warning],
         drawn: Drawn,
         look: Look,
     },
@@ -278,10 +278,49 @@ pub fn click(
     viewport: Viewport,
     out: &mut Vec<Effect>,
 ) {
-    let Some((text, view)) = state.layout.pages(pane) else {
+    let Some(Showing::Pages(text, view, _, of)) = (state.layout.panes().get(pane))
+        .and_then(Pane::active_text)
+        .map(TextTabs::showing)
+    else {
         return;
     };
     let buffer = text.buffer();
+    match of {
+        PagesOf::Typst => {}
+        PagesOf::Latex => {
+            let Some((build, main)) =
+                (state.latex.build_of(buffer)).zip(state.latex.main_of(buffer))
+            else {
+                return;
+            };
+            let Some(shown) = &build.shown else {
+                return;
+            };
+            let stack = shown.stack();
+            let Some((page, on)) = view.view.frame(stack, viewport).hit(stack, at) else {
+                return;
+            };
+            let Some(line) = (shown.built(page.index.0))
+                .and_then(|built| built.synctex.source(page.index.0, on.x, on.y))
+            else {
+                return;
+            };
+            let at = LineColumn {
+                line: line.line.saturating_sub(1) as usize,
+                column: 0,
+            };
+            let file = match line.file.strip_prefix(main.root()) {
+                Ok(_) => SourceFile::Project(line.file.clone()),
+                Err(_) => SourceFile::TexTree(line.file.clone()),
+            };
+            return match file {
+                SourceFile::Project(path) => goto_source(state, pane, path, at, out),
+                file @ (SourceFile::Embedded(_)
+                | SourceFile::Package(_)
+                | SourceFile::TexTree(_)) => state.notice = Some(Notice::OutsideProject { file }),
+            };
+        }
+    }
     let Some(Compiled { stack, .. }) = state.compiles.get(buffer).and_then(|t| t.pages.as_ref())
     else {
         return;
@@ -304,6 +343,7 @@ pub fn click(
 /// The first error, else the first warning, opens at its place.
 pub fn status(state: &State, pane: PaneId) -> Option<Status<'_>> {
     let none: &[Diagnostic] = &[];
+    let no_warnings: &[Warning] = &[];
     match state.layout.panes().get(pane)?.active_text()?.showing() {
         Showing::Pages(text, _, _, PagesOf::Typst) => {
             let typst = state.compiles.get(text.buffer())?;
@@ -316,13 +356,13 @@ pub fn status(state: &State, pane: PaneId) -> Option<Status<'_>> {
             Some(match &typst.outcome {
                 Outcome::Failed(errors) => Status::Pages {
                     errors,
-                    warnings: none,
+                    warnings: no_warnings,
                     drawn,
                     look: Look::Stale,
                 },
                 Outcome::Pending | Outcome::Compiled => Status::Pages {
                     errors: none,
-                    warnings: compiled.map_or(none, |compiled| &compiled.warnings),
+                    warnings: compiled.map_or(no_warnings, |compiled| &compiled.warnings),
                     drawn,
                     look: Look::Current,
                 },
@@ -354,7 +394,7 @@ pub fn status(state: &State, pane: PaneId) -> Option<Status<'_>> {
             Some(match (&build.outcome, &build.shown) {
                 (latex::Outcome::Failed(errors), _) => Status::Pages {
                     errors,
-                    warnings: none,
+                    warnings: no_warnings,
                     drawn,
                     look: Look::Stale,
                 },
@@ -366,7 +406,7 @@ pub fn status(state: &State, pane: PaneId) -> Option<Status<'_>> {
                 },
                 (latex::Outcome::Pending | latex::Outcome::Built, None) => Status::Pages {
                     errors: none,
-                    warnings: none,
+                    warnings: no_warnings,
                     drawn,
                     look: Look::Current,
                 },
@@ -384,7 +424,13 @@ pub fn goto_diagnostic(state: &mut State, pane: PaneId, out: &mut Vec<Effect>) {
         })
         | Some(Status::Pages {
             errors: [],
-            warnings: [first, ..],
+            warnings:
+                [
+                    Warning {
+                        diagnostic: first, ..
+                    },
+                    ..,
+                ],
             ..
         }) => first,
         Some(

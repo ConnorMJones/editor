@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use model::latex::{TexName, Wanted};
-use model::typeset::{Diagnostic, LineColumn, Origin, SourceFile};
+use model::typeset::{Diagnostic, LineColumn, Origin, SourceFile, Warning, WarningKind};
 
 pub const HOOKS: &str = include_str!("edt-hooks.tex");
 pub const FILE: &str = "edt-hooks.tex";
@@ -9,6 +9,14 @@ pub const RECORD: &str = "edt|";
 pub const BABEL_OPTION: &str = "Package babel Error: Unknown option ";
 pub const METRIC: &str = " not loadable: Metric (TFM) file not found";
 pub const PDFTEX_ERROR: &str = "!pdfTeX error: ";
+pub const REFERENCES: [&str; 5] = [
+    "Reference `",
+    "Citation `",
+    "undefined references",
+    "undefined citations",
+    "Label",
+];
+pub const BOXES: [&str; 2] = ["Overfull \\", "Underfull \\"];
 pub const CONSEQUENCES: [&str; 2] = [
     "Emergency stop.",
     " ==> Fatal error occurred, no output PDF file produced!",
@@ -17,7 +25,7 @@ pub const CONSEQUENCES: [&str; 2] = [
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub errors: Vec<Diagnostic>,
-    pub warnings: Vec<Diagnostic>,
+    pub warnings: Vec<Warning>,
     pub wanted: Vec<Wanted>,
 }
 
@@ -65,9 +73,12 @@ pub fn read(output: &str, root: &Path, tree: &Path) -> Report {
                 ["close", _, _, _] => {
                     stack.pop();
                 }
-                ["warning", file, number, message] => report
-                    .warnings
-                    .push(diagnostic(at(file, number.parse().unwrap_or(0)), message)),
+                ["warning", file, number, message] => report.warnings.push(Warning {
+                    kind: (REFERENCES.iter())
+                        .find(|fragment| message.contains(*fragment))
+                        .map_or(WarningKind::General, |_| WarningKind::References),
+                    diagnostic: diagnostic(at(file, number.parse().unwrap_or(0)), message),
+                }),
                 ["missing", _, _, name] => {
                     report.wanted.extend(TexName::new(name).map(Wanted::File))
                 }
@@ -122,8 +133,9 @@ pub fn read(output: &str, root: &Path, tree: &Path) -> Report {
                         }
                     }
                     (None, None, None) => {
-                        match (line.starts_with("Overfull \\"), line.rsplit_once(" line")) {
-                            (true, Some((_, lines))) => {
+                        let boxed = BOXES.iter().find(|start| line.starts_with(*start));
+                        match (boxed, line.rsplit_once(" line")) {
+                            (Some(_), Some((_, lines))) => {
                                 let number = (lines.trim_start_matches('s').trim())
                                     .split("--")
                                     .next()
@@ -133,9 +145,12 @@ pub fn read(output: &str, root: &Path, tree: &Path) -> Report {
                                     Some(file) => at(file, number),
                                     None => Origin::Detached,
                                 };
-                                report.warnings.push(diagnostic(origin, line));
+                                report.warnings.push(Warning {
+                                    kind: WarningKind::Layout,
+                                    diagnostic: diagnostic(origin, line),
+                                });
                             }
-                            (true, None) | (false, _) => {}
+                            (Some(_), None) | (None, _) => {}
                         }
                     }
                 }
@@ -143,5 +158,6 @@ pub fn read(output: &str, root: &Path, tree: &Path) -> Report {
         }
     }
     report.wanted.dedup();
+    report.warnings.sort_by_key(|warning| warning.kind);
     report
 }

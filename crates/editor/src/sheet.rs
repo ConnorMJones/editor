@@ -237,7 +237,7 @@ impl Element for SheetElement {
             .collect();
         let (look, clicks) = match pages {
             Pages::Typst(_, look) => (look, Clicks::GoToSource),
-            Pages::Latex(_, _, look) => (look, Clicks::Nothing),
+            Pages::Latex(_, _, look) => (look, Clicks::GoToSource),
             Pages::Image(_) => (Look::Current, Clicks::Nothing),
         };
         let (pictures, entity) = (workspace.pictures.clone(), self.workspace.downgrade());

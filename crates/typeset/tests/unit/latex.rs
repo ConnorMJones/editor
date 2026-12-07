@@ -190,7 +190,7 @@ mod hooks {
     use std::path::Path;
 
     use model::latex::{TexName, Wanted};
-    use model::typeset::{LineColumn, Origin, SourceFile};
+    use model::typeset::{LineColumn, Origin, SourceFile, WarningKind};
     use typeset::latex::hooks::read;
 
     fn project() -> tempfile::TempDir {
@@ -233,33 +233,52 @@ mod hooks {
                 "Undefined control sequence."
             )]
         );
-        let warnings: Vec<_> = report
-            .warnings
-            .iter()
-            .map(|d| (&d.origin, d.message.as_str()))
+        let warnings: Vec<_> = (report.warnings.iter())
+            .map(|w| (w.kind, &w.diagnostic.origin, w.diagnostic.message.as_str()))
             .collect();
         assert_eq!(
             warnings,
             [
                 (
+                    WarningKind::References,
                     &at(dir.path(), "main.tex", 3),
                     "LaTeX Warning: Reference `missing' on page 1 undefined"
                 ),
                 (
+                    WarningKind::References,
                     &at(dir.path(), "main.tex", 3),
                     "LaTeX Warning: Citation `nobody' on page 1 undefined"
                 ),
                 (
-                    &at(dir.path(), "main.tex", 5),
-                    "Overfull \\hbox (182.76158pt too wide) detected at line 5"
-                ),
-                (
+                    WarningKind::References,
                     &at(dir.path(), "main.tex", 6),
                     "LaTeX Warning: There were undefined references"
                 ),
-            ]
+                (
+                    WarningKind::Layout,
+                    &at(dir.path(), "main.tex", 5),
+                    "Overfull \\hbox (182.76158pt too wide) detected at line 5"
+                ),
+            ],
+            "warnings come most severe first, layout last"
         );
         assert!(report.wanted.is_empty());
+    }
+
+    #[test]
+    fn package_warnings_and_underfull_boxes_get_their_kinds() {
+        let dir = project();
+        let output = "edt|open|main.tex|0|\nedt|warning|main.tex|4|Package hyperref Warning: Token not allowed\nUnderfull \\hbox (badness 10000) in paragraph at lines 7--9\nedt|warning|main.tex|9|LaTeX Warning: Label(s) may have changed. Rerun to get cross-references right\n";
+        let report = read(output, dir.path(), Path::new("/TREE"));
+        let kinds: Vec<WarningKind> = report.warnings.iter().map(|w| w.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                WarningKind::References,
+                WarningKind::General,
+                WarningKind::Layout
+            ]
+        );
     }
 
     #[test]

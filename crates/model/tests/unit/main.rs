@@ -7,3 +7,4 @@ mod scheme;
 mod scroll_bar;
 mod sheet;
 mod sources;
+mod synctex;

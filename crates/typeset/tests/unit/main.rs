@@ -28,3 +28,4 @@ pub fn assert_valid(svg: &Svg) -> usvg::Tree {
     assert!(tree.root().has_children(), "nothing drawn");
     tree
 }
+mod build_folder;
