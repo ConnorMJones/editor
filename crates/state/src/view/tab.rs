@@ -2,10 +2,11 @@
 
 use model::command::{Direction, Resize, Shown};
 
-use crate::book::{BookId, BookTab};
-use crate::drawing::{self, BoardId, InkTabs, PagedId, PdfId};
+use crate::book::BookTab;
+use crate::drawing::{self, InkTabs};
+use crate::file::Opened;
 use crate::git::diffview::DiffSides;
-use crate::json_canvas::{Arrival, JsonCanvasId, JsonCanvasTab};
+use crate::json_canvas::{Arrival, JsonCanvasTab};
 use crate::project::path::TextKind;
 use crate::render::document::Placed;
 use crate::render::document::{DocumentSeen, DocumentState};
@@ -13,7 +14,7 @@ use crate::render::pages::{PagesSeen, PagesState};
 use crate::render::{Opening, Rendering};
 use crate::text::buffer::BufferId;
 use crate::view::text_view::{Sideways, TextView};
-use crate::viewer::{ImageId, ImageTab};
+use crate::viewer::ImageTab;
 
 pub trait Modes: Sized + Clone {
     const ORDER: &'static [Shown];
@@ -348,51 +349,6 @@ impl Share {
             Resize::Narrow => Share((self.0 - Share::STEP).max(Share::STEP)),
             Resize::Widen => Share((self.0 + Share::STEP).min(1.0 - Share::STEP)),
             Resize::Even => Share::EVEN,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Opened {
-    Text(BufferId),
-    Paged(PagedId),
-    Board(BoardId),
-    Pdf(PdfId),
-    Image(ImageId),
-    Book(BookId),
-    JsonCanvas(JsonCanvasId),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Writable {
-    Text(BufferId),
-    Paged(PagedId),
-    Board(BoardId),
-    Pdf(PdfId),
-    JsonCanvas(JsonCanvasId),
-}
-
-impl Opened {
-    pub fn writable(self) -> Option<Writable> {
-        match self {
-            Opened::Text(buffer) => Some(Writable::Text(buffer)),
-            Opened::Paged(id) => Some(Writable::Paged(id)),
-            Opened::Board(id) => Some(Writable::Board(id)),
-            Opened::Pdf(id) => Some(Writable::Pdf(id)),
-            Opened::JsonCanvas(id) => Some(Writable::JsonCanvas(id)),
-            Opened::Image(_) | Opened::Book(_) => None,
-        }
-    }
-}
-
-impl From<Writable> for Opened {
-    fn from(file: Writable) -> Opened {
-        match file {
-            Writable::Text(buffer) => Opened::Text(buffer),
-            Writable::Paged(id) => Opened::Paged(id),
-            Writable::Board(id) => Opened::Board(id),
-            Writable::Pdf(id) => Opened::Pdf(id),
-            Writable::JsonCanvas(id) => Opened::JsonCanvas(id),
         }
     }
 }

@@ -127,7 +127,7 @@ pub fn read(state: &mut State, register: Register) -> Values {
                 .focused()
                 .active_text()
                 .map(|view| &state.buffers[view.buffer()])
-                .map(|buffer| state.project.root.label(&buffer.path));
+                .map(|buffer| state.project.root.label(&buffer.file.path));
             Values::Ready(path.into_iter().collect())
         }
         Register::Clipboard(clipboard) => Values::Clipboard(clipboard),

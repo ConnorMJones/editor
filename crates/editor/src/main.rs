@@ -36,8 +36,9 @@ use model::scheme;
 use model::theme::Theme;
 use model::units::{Pt, Px};
 use state::job::JobResult;
+use state::render::figures::Look;
 use state::render::latex::{LatexRuntime, Settings};
-use state::render::typeset::{Look, Request};
+use state::render::typst::Request;
 use state::view::panes::{self as commands, Close};
 use state::{Launch, State, project::session, project::watch};
 use typeset::latex::fork::{BuildFolder, LIBRARY_ENV, TexforkLibrary};
@@ -131,7 +132,7 @@ fn main() -> anyhow::Result<()> {
             };
             let mut text = String::new();
             while let Ok(request) = typeset_rx.recv() {
-                let done = state::render::typeset::run(&mut typesetter, request, &mut text);
+                let done = state::render::typst::run(&mut typesetter, request, &mut text);
                 match typeset_done_tx.send_blocking(JobResult::Typeset(done)) {
                     Ok(()) => {}
                     Err(_) => break,
@@ -248,14 +249,13 @@ fn main() -> anyhow::Result<()> {
                         preedit: String::new(),
                         watcher,
                         tree_scroll: UniformListScrollHandle::new(),
-                        tree_menu: None,
+                        menu: None,
                         changes_scroll: UniformListScrollHandle::new(),
                         picker_scroll: UniformListScrollHandle::new(),
                         session: session_file,
                         drag: Drag::Idle,
                         drop_zone: None,
                         card_scroll: Default::default(),
-                        colour_menu: None,
                         tree_drop: TreeDrop::Away,
                         resize_edge: None,
                         areas: Default::default(),

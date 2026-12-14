@@ -2,6 +2,7 @@
 
 pub mod markup;
 pub mod pdf;
+pub mod revise;
 pub mod scene;
 pub mod svg;
 

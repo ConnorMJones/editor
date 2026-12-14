@@ -2,6 +2,7 @@ use std::fs;
 
 use model::notice::Notice;
 use model::sheet::{PlaneView, Zoom};
+use state::file::OpenFile;
 use state::json_canvas::{Embedded, JsonCanvasTab, Parsed};
 use state::project::session;
 use state::render::flow::{BlockKind, NoteBlock};
@@ -15,8 +16,9 @@ use state::draft::{Beside, Spread};
 use state::input::{self, keymap::Context};
 use state::json_canvas::{Adding, Doing, Phase, Place, Pointer, Snap, Written};
 use state::reading::Taps;
+use state::view::drop::Dragged;
 use state::view::layout::{DropOn, PanePoint, Zone};
-use state::view::panes::{self, Arrive, Dragged};
+use state::view::panes::Arrive;
 
 use crate::drawing::measure;
 use crate::harness::Harness;
@@ -520,7 +522,9 @@ fn a_file_dropped_on_the_canvas_becomes_a_card_where_it_landed() {
         file: state::project::path::RelPath::parse("other.md").unwrap(),
         arrive: Arrive::AsIs,
     };
-    h.run(|state, out| panes::dropped(state, dragged, DropOn::Pane { pane, zone }, out));
+    h.run(|state, out| {
+        state::view::drop::dropped(state, dragged, DropOn::Pane { pane, zone }, out)
+    });
     assert_eq!(
         h.focused_tabs(),
         ["◫board.canvas"],
@@ -537,7 +541,9 @@ fn a_file_dropped_on_the_canvas_becomes_a_card_where_it_landed() {
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("far.md"), "far").unwrap();
     let dragged = Dragged::Outside(outside.path().join("far.md"));
-    h.run(|state, out| panes::dropped(state, dragged, DropOn::Pane { pane, zone }, out));
+    h.run(|state, out| {
+        state::view::drop::dropped(state, dragged, DropOn::Pane { pane, zone }, out)
+    });
     assert!(matches!(
         h.state.notice,
         Some(Notice::FileOutsideProject { .. })

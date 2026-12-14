@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
 use export::markup::{flatten, save, unmarked};
+use export::revise::{Owner, Revision, Update};
 use ink::doc::{
     Background, Drawing, LayerIndex, PageIndex, PageLayer, PageSize, Paged, PagedChange,
 };
 use model::color::Rgb;
 use reader::pdf::Document;
-use reader::pdf::revise::{Owner, Update};
 
 use crate::{fonts, rectangle, text};
 
@@ -41,7 +41,7 @@ fn applied(document: &Document, update: Update) -> Arc<Document> {
 }
 
 fn ours_on(document: &Document, page: usize) -> usize {
-    let revision = document.revise().unwrap();
+    let revision = Revision::of(&document).unwrap();
     let (_, dict) = revision.page(page).unwrap();
     (revision.annotations(&dict).into_iter())
         .filter(|(_, owner)| *owner == Owner::Ours)
@@ -193,10 +193,9 @@ fn a_section_written_after_ours_is_kept() {
     let paged = marked(&document);
     let ours = applied(&document, save(&document, &paged, &fonts).unwrap());
     let mut foreign = ours.bytes.to_vec();
-    let theirs = ours
-        .revise()
+    let theirs = Revision::of(&ours)
         .unwrap()
-        .finish(reader::pdf::revise::Ending::Permanent);
+        .finish(export::revise::Ending::Permanent);
     foreign.truncate(theirs.keep);
     foreign.extend(theirs.bytes);
     let foreign = Arc::new(Document::open(foreign.into()).unwrap());

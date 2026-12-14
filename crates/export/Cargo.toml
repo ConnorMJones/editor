@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+hayro.workspace = true
 hayro-write.workspace = true
 kurbo.workspace = true
 miniz_oxide.workspace = true

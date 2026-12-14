@@ -8,18 +8,16 @@ pub mod pdf_text;
 pub mod pen;
 pub mod typing;
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ink::brush::{Brush, Curve, Fraction, Paint, Size, WidthFrom};
-use ink::doc::{
-    Background, Board, Drawing, GeometryId, LayerIndex, Layers, PageIndex, PageLayer, Paged,
-};
-use ink::history::{Edited, Revision};
+use ink::doc::{Background, Board, Drawing, GeometryId, LayerIndex, PageIndex, PageLayer, Paged};
 use ink::input::{Model, WindowParams};
 use ink::text::{FontFamily, TextStyle};
 use ink::tool::{Gather, Picked, ToolKind, Tools, Using, still};
+use model::history::{Edited, Revision};
 
 use crate::drawing::typing::Open;
 use crate::reading::{Found, Notes, Reading};
@@ -31,8 +29,8 @@ use reader::pdf::Document;
 use slotmap::{SlotMap, new_key_type};
 
 use crate::State;
-use crate::text::buffer::Disk;
-use crate::view::tab::{Opened, Tab};
+use crate::file::Opened;
+use crate::file::{Disk, DiskFile, OpenFile};
 
 new_key_type! {
     pub struct PagedId;
@@ -62,31 +60,38 @@ pub struct PdfRead {
 }
 
 pub struct InkFile<D> {
-    pub path: PathBuf,
+    pub file: DiskFile<Revision>,
     pub edited: Edited<D>,
-    pub disk: Disk,
-    pub saved: Revision,
 }
 
 impl<D: Drawing> InkFile<D> {
-    pub fn new(path: PathBuf, drawing: D, disk: Disk) -> InkFile<D> {
+    pub fn new(path: Arc<Path>, drawing: D, disk: Disk) -> InkFile<D> {
         let edited = Edited::new(drawing);
-        let saved = edited.revision();
         InkFile {
-            path,
+            file: DiskFile::new(path, disk, edited.revision()),
             edited,
-            disk,
-            saved,
         }
     }
+}
 
-    pub fn is_modified(&self) -> bool {
-        self.edited.revision() != self.saved
+impl<D: Drawing> OpenFile for InkFile<D> {
+    type Revision = Revision;
+
+    fn file(&self) -> &DiskFile<Revision> {
+        &self.file
+    }
+
+    fn file_mut(&mut self) -> &mut DiskFile<Revision> {
+        &mut self.file
+    }
+
+    fn revision(&self) -> Revision {
+        self.edited.revision()
     }
 }
 
 impl PdfFile {
-    pub fn new(path: PathBuf, read: PdfRead, disk: Disk) -> PdfFile {
+    pub fn new(path: Arc<Path>, read: PdfRead, disk: Disk) -> PdfFile {
         PdfFile {
             ink: InkFile::new(path, read.ink, disk),
             document: read.drawn,
@@ -99,32 +104,31 @@ impl PdfFile {
         &self.on_disk
     }
 
-    pub fn saved(&mut self, on_disk: Arc<Document>, revision: Revision, disk: Disk) {
+    pub fn saved(&mut self, on_disk: Arc<Document>, revision: Revision, mtime: SystemTime) {
         self.on_disk = on_disk;
-        self.ink.saved = revision;
-        self.ink.disk = disk;
+        self.ink.file.written(revision, mtime);
     }
 
-    pub fn flattened(&mut self, on_disk: Arc<Document>, disk: Disk) {
+    pub fn flattened(&mut self, on_disk: Arc<Document>, mtime: SystemTime) {
         self.document = on_disk.clone();
-        self.ink.saved = self.ink.edited.replace(Paged::over_pdf(on_disk.clone()));
+        self.ink.edited.replace(Paged::over_pdf(on_disk.clone()));
         self.on_disk = on_disk;
-        self.ink.disk = disk;
+        self.ink.synced(mtime);
     }
 
     pub fn pages(&self) -> &Stack {
-        self.ink.edited.drawing().stack()
+        self.ink.edited.get().stack()
     }
 
     pub fn document(&self) -> &Arc<Document> {
         &self.document
     }
 
-    pub fn replace(&mut self, read: PdfRead) -> Revision {
+    pub fn replace(&mut self, read: PdfRead) {
         self.document = read.drawn;
         self.on_disk = read.on_disk;
         self.notes = read.notes;
-        self.ink.edited.replace(read.ink)
+        self.ink.edited.replace(read.ink);
     }
 }
 
@@ -369,25 +373,8 @@ impl Default for InkSettings {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Saved {
-    Paged {
-        layer: LayerIndex,
-        view: SheetView,
-    },
-    Board {
-        layer: LayerIndex,
-        view: PlaneView,
-    },
-    Pdf {
-        layer: LayerIndex,
-        view: SheetView,
-        mode: ResumeIn,
-    },
-}
-
 pub fn open_paged(state: &State, id: PagedId) -> InkTabs {
-    let view = SheetView::start(state.pageds[id].edited.drawing().stack());
+    let view = SheetView::start(state.pageds[id].edited.get().stack());
     InkTabs::Paged(PagedTab::new(
         id,
         view,
@@ -417,37 +404,4 @@ pub fn open_board(state: &State, id: BoardId) -> InkTabs {
         PlaneView::START,
         Hand::new(&state.ink, LayerIndex(0)),
     ))
-}
-
-pub fn reopen(state: &State, opened: Opened, saved: Saved) -> Option<Tab> {
-    let at = |layers: &Layers, layer: LayerIndex| match layers.get(layer) {
-        Some(_) => layer,
-        None => LayerIndex(0),
-    };
-    match (opened, saved) {
-        (Opened::Paged(id), Saved::Paged { layer, view }) => {
-            let layer = at(state.pageds[id].edited.drawing().layers(), layer);
-            let hand = Hand::new(&state.ink, layer);
-            Some(Tab::Ink(InkTabs::Paged(PagedTab::new(id, view, hand))))
-        }
-        (Opened::Board(id), Saved::Board { layer, view }) => {
-            let layer = at(state.boards[id].edited.drawing().layers(), layer);
-            let hand = Hand::new(&state.ink, layer);
-            Some(Tab::Ink(InkTabs::Board(BoardTab::new(id, view, hand))))
-        }
-        (Opened::Pdf(id), Saved::Pdf { layer, view, mode }) => {
-            let layer = at(state.pdfs[id].ink.edited.drawing().layers(), layer);
-            let hand = Hand::new(&state.ink, layer);
-            Some(Tab::Ink(InkTabs::Pdf(PdfTab::new(
-                id,
-                view,
-                hand,
-                mode.mode(),
-            ))))
-        }
-        (Opened::Text(_) | Opened::Image(_) | Opened::Book(_) | Opened::JsonCanvas(_), _)
-        | (Opened::Paged(_), Saved::Board { .. } | Saved::Pdf { .. })
-        | (Opened::Board(_), Saved::Paged { .. } | Saved::Pdf { .. })
-        | (Opened::Pdf(_), Saved::Paged { .. } | Saved::Board { .. }) => None,
-    }
 }

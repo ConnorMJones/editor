@@ -13,23 +13,27 @@ use ink::doc::Drawing;
 
 use super::map_views;
 use crate::book::BookFile;
-use crate::drawing::{InkFile, InkTabs, PdfFile};
+use crate::drawing::typing;
+use crate::drawing::{Doing, InkFile, InkTabs, PdfFile};
+use crate::file::{Disk, DiskFile, OpenFile, ReadError};
+use crate::file::{Opened, Writable};
+use crate::file::{Read, ReadId, Target, Waiter};
 use crate::git::diff::Diff;
 use crate::git::navigate::{self, Landing};
 use crate::git::track;
 use crate::job::{
-    Data, DiskRead, Job, Missed, NotUtf8, OnChange, OpenRead, ReloadIf, ReloadPolicy, Reloaded,
-    Saving, Written, read_file,
+    Data, DiskRead, Job, OpenRead, PdfWriting, ReloadIf, ReloadPolicy, Reloaded, Saving,
+    WriteError, Written, Wrote, read_file,
 };
-use crate::json_canvas::JsonCanvasFile;
+use crate::json_canvas::{self, JsonCanvasFile};
 use crate::project::path::FileKind;
 use crate::reading::{self, ReaderId, Reading};
-use crate::render::typeset;
-use crate::text::buffer::{Buffer, BufferId, Disk, Position, Read, ReadId, Target, Waiter};
+use crate::render::figures;
+use crate::text::buffer::{Buffer, BufferId};
 use crate::view::layout::TabLayout;
 use crate::view::layout::{Layout, PaneId, Tabs};
 use crate::view::panes::Arrive;
-use crate::view::tab::{BesideMut, Opened, ShowingMut, Tab, TextTabs, Writable};
+use crate::view::tab::{BesideMut, ShowingMut, Tab, TextTabs};
 use crate::viewer::ImageFile;
 use crate::{
     AfterWrite, Effect, State,
@@ -41,6 +45,7 @@ use crate::{
     view::scroll,
 };
 use model::sheet::Stack;
+use model::typeset::LineColumn;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Force {
@@ -103,12 +108,7 @@ pub fn focused_writable(layout: &Layout) -> Result<Writable, Notice> {
 /// file's preview tabs.
 pub fn write_job(state: &mut State, file: Writable, dirs: Dirs) -> Job {
     let opened = Opened::from(file);
-    match crate::drawing::typing::settle_on(state, |other| other == opened) {
-        Ok(()) => {}
-        Err(refused) => state.notice = Some(refused),
-    }
-    let canvas = |id| opened == Opened::JsonCanvas(id);
-    match crate::json_canvas::keep_drafts(&mut state.layout, &mut state.json_canvases, canvas) {
+    match flush_pending(state, |other| other == opened) {
         Ok(()) => {}
         Err(refused) => state.notice = Some(refused),
     }
@@ -133,14 +133,14 @@ pub fn write_job(state: &mut State, file: Writable, dirs: Dirs) -> Job {
         Writable::Paged(file) => {
             let edited = &state.pageds[file].edited;
             let mut bytes = Vec::new();
-            ink::format::write_paged(edited.drawing(), &mut bytes);
+            ink::format::write_paged(edited.get(), &mut bytes);
             let revision = edited.revision();
             write(Saving::Paged { file, revision }, Data::Bytes(bytes))
         }
         Writable::Board(file) => {
             let edited = &state.boards[file].edited;
             let mut bytes = Vec::new();
-            ink::format::write_board(edited.drawing(), &mut bytes);
+            ink::format::write_board(edited.get(), &mut bytes);
             let revision = edited.revision();
             write(Saving::Board { file, revision }, Data::Bytes(bytes))
         }
@@ -150,7 +150,7 @@ pub fn write_job(state: &mut State, file: Writable, dirs: Dirs) -> Job {
         }
         Writable::JsonCanvas(file) => {
             let edited = &state.json_canvases[file].edited;
-            let bytes = jsoncanvas::write(edited.canvas()).into_bytes();
+            let bytes = jsoncanvas::write(edited.get()).into_bytes();
             let revision = edited.revision();
             write(Saving::JsonCanvas { file, revision }, Data::Bytes(bytes))
         }
@@ -159,11 +159,7 @@ pub fn write_job(state: &mut State, file: Writable, dirs: Dirs) -> Job {
 
 /// Writes every modified file, returning what is being written.
 pub fn write_modified(state: &mut State, out: &mut Vec<Effect>) -> Vec<Opened> {
-    match crate::drawing::typing::settle_on(state, |_| true) {
-        Ok(()) => {}
-        Err(refused) => state.notice = Some(refused),
-    }
-    match crate::json_canvas::keep_drafts(&mut state.layout, &mut state.json_canvases, |_| true) {
+    match flush_pending(state, |_| true) {
         Ok(()) => {}
         Err(refused) => state.notice = Some(refused),
     }
@@ -199,7 +195,7 @@ pub fn reload_job(state: &mut State, opened: Opened) -> Job {
 }
 
 /// Char index of `to`, with the column clamped to the line's end.
-pub fn line_column(text: &Rope, to: Position) -> usize {
+pub fn line_column(text: &Rope, to: LineColumn) -> usize {
     let line = to.line.min(text.len_lines().saturating_sub(1));
     let start = text.line_to_char(line);
     (start + to.column).min(line_end_char_index(&text.slice(..), line))
@@ -240,49 +236,55 @@ fn insert(
     match read {
         OpenRead::Text { kind, doc, disk } => {
             let id = state.buffers.insert(Buffer {
-                path,
+                file: DiskFile::new(path.into(), disk, doc.history.current_revision()),
                 kind,
                 doc,
-                disk,
                 diff: Diff::LOADING,
             });
             track::request_bases(state, id, out);
             Ok(Opened::Text(id))
         }
-        OpenRead::Paged { drawing, disk } => Ok(Opened::Paged(
-            state.pageds.insert(InkFile::new(path, drawing, disk)),
-        )),
-        OpenRead::Board { drawing, disk } => Ok(Opened::Board(
-            state.boards.insert(InkFile::new(path, drawing, disk)),
-        )),
+        OpenRead::Paged { drawing, disk } => Ok(Opened::Paged(state.pageds.insert(InkFile::new(
+            path.into(),
+            drawing,
+            disk,
+        )))),
+        OpenRead::Board { drawing, disk } => Ok(Opened::Board(state.boards.insert(InkFile::new(
+            path.into(),
+            drawing,
+            disk,
+        )))),
         OpenRead::Pdf { mut read, disk } => {
             state.notice = read.said.take().or(state.notice.take());
-            Ok(Opened::Pdf(
-                state.pdfs.insert(PdfFile::new(path, read, disk)),
-            ))
+            Ok(Opened::Pdf(state.pdfs.insert(PdfFile::new(
+                path.into(),
+                read,
+                disk,
+            ))))
         }
         OpenRead::Image {
             encoding,
             stack,
             modified,
         } => Ok(Opened::Image(state.images.insert(ImageFile {
-            path: path.into(),
+            file: DiskFile::new(path.into(), Disk::Synced { mtime: modified }, ()),
             encoding,
             stack,
             modified,
-            disk: Disk::Synced { mtime: modified },
         }))),
         OpenRead::Book { mut read, disk } => {
             state.notice = read.said.take().or(state.notice.take());
-            typeset::settle(&mut state.figures, std::mem::take(&mut read.images));
-            Ok(Opened::Book(
-                state.books.insert(BookFile::new(&path, read, disk)),
-            ))
+            figures::settle(&mut state.figures, std::mem::take(&mut read.images));
+            Ok(Opened::Book(state.books.insert(BookFile::new(
+                path.into(),
+                read,
+                disk,
+            ))))
         }
         OpenRead::JsonCanvas { read, disk } => Ok(Opened::JsonCanvas(
             state
                 .json_canvases
-                .insert(JsonCanvasFile::new(&path, read, disk)),
+                .insert(JsonCanvasFile::new(path.into(), read, disk)),
         )),
         OpenRead::NotUtf8 => Err(Notice::NotUtf8 { path }),
         OpenRead::NotAFile => Err(Notice::NotAFile { path }),
@@ -470,59 +472,75 @@ pub fn opened(state: &mut State, read: ReadId, result: OpenRead, out: &mut Vec<E
 
 pub fn written(
     state: &mut State,
-    saving: Saving,
     path: PathBuf,
-    result: io::Result<Written>,
+    result: Result<(Wrote, Written), (Writable, WriteError)>,
     out: &mut Vec<Effect>,
 ) {
-    match result {
-        Ok(Written { bytes, mtime }) => {
-            // A file closed since the write began has nothing to update.
-            let disk = Disk::Synced { mtime };
-            match saving {
-                Saving::Text { buffer, revision } => match state.buffers.get_mut(buffer) {
-                    Some(entry) => {
-                        entry.doc.saved_revision = revision;
-                        entry.disk = disk;
-                        state.latex.mains.remove(buffer);
-                    }
-                    None => {}
-                },
-                Saving::Paged { file, revision } => match state.pageds.get_mut(file) {
-                    Some(entry) => {
-                        entry.saved = revision;
-                        entry.disk = disk;
-                    }
-                    None => {}
-                },
-                Saving::Board { file, revision } => match state.boards.get_mut(file) {
-                    Some(entry) => {
-                        entry.saved = revision;
-                        entry.disk = disk;
-                    }
-                    None => {}
-                },
-                Saving::JsonCanvas { file, revision } => match state.json_canvases.get_mut(file) {
-                    Some(entry) => {
-                        entry.saved = revision;
-                        entry.disk = disk;
-                    }
-                    None => {}
-                },
-            }
-            state.latex.changed(std::slice::from_ref(&path));
-            state.notice = Some(Notice::Written { path, bytes });
-            request_git(state, out);
-            match state.exit.written(saving.opened()) {
-                AfterWrite::Quit => super::apply(state, Command::Quit, out),
-                AfterWrite::Stay => {}
-            }
-        }
-        Err(error) => {
+    let (wrote, Written { bytes, mtime }) = match result {
+        Ok(done) => done,
+        Err((file, error)) => {
             tracing::warn!(?path, %error, "write failed");
-            state.notice = Some(Notice::WriteFailed { path, error });
-            state.exit.failed(saving.opened());
+            state.notice = Some(match error {
+                WriteError::File(error) => Notice::WriteFailed { path, error },
+                WriteError::Pdf(error) => Notice::MarkupFailed {
+                    path,
+                    reason: error.to_string(),
+                },
+            });
+            return state.exit.failed(file.into());
         }
+    };
+    let opened = wrote.opened();
+    crate::render::paths_changed(state, std::slice::from_ref(&path), out);
+    // A file closed since the write began has nothing to update.
+    let notice = match wrote {
+        Wrote::File(Saving::Text { buffer, revision }) => {
+            match state.buffers.get_mut(buffer) {
+                Some(entry) => entry.file.written(revision, mtime),
+                None => {}
+            }
+            state.latex.mains.remove(buffer);
+            Notice::Written { path, bytes }
+        }
+        Wrote::File(Saving::Paged { file, revision }) => {
+            match state.pageds.get_mut(file) {
+                Some(entry) => entry.file.written(revision, mtime),
+                None => {}
+            }
+            Notice::Written { path, bytes }
+        }
+        Wrote::File(Saving::Board { file, revision }) => {
+            match state.boards.get_mut(file) {
+                Some(entry) => entry.file.written(revision, mtime),
+                None => {}
+            }
+            Notice::Written { path, bytes }
+        }
+        Wrote::File(Saving::JsonCanvas { file, revision }) => {
+            match state.json_canvases.get_mut(file) {
+                Some(entry) => entry.file.written(revision, mtime),
+                None => {}
+            }
+            Notice::Written { path, bytes }
+        }
+        Wrote::Pdf {
+            file,
+            revision,
+            how,
+            on_disk,
+        } => {
+            crate::drawing::markup::saved(state, file, revision, how, on_disk, mtime, out);
+            match how {
+                PdfWriting::Save => Notice::Written { path, bytes },
+                PdfWriting::Flatten => Notice::Flattened { path },
+            }
+        }
+    };
+    state.notice = Some(notice);
+    request_git(state, out);
+    match state.exit.written(opened) {
+        AfterWrite::Quit => super::apply(state, Command::Quit, out),
+        AfterWrite::Stay => {}
     }
 }
 
@@ -546,114 +564,60 @@ pub fn reloaded(state: &mut State, read: Reloaded, policy: ReloadPolicy) {
             let Some(entry) = buffers.get_mut(buffer) else {
                 return;
             };
-            let Buffer {
-                doc, disk, path, ..
-            } = entry;
-            match read {
-                DiskRead::Changed { content, mtime } => {
-                    match policy.on_change(doc.is_modified()) {
-                        OnChange::Flag => {
-                            *disk = Disk::ChangedExternally { mtime };
-                            *notice = Some(Notice::ChangedOnDisk { path: path.clone() });
-                        }
-                        OnChange::Replace => {
-                            let tx = helix_core::diff::compare_ropes(&doc.text, &content);
-                            let selection = layout.selection_of(buffer);
-                            // Unsaved edits stay their own undo step below the reload.
-                            doc.commit(&selection);
-                            doc.apply(&tx, &selection, languages);
-                            map_views(layout, buffer, tx.changes(), doc.text.slice(..));
-                            doc.commit(&selection.map(tx.changes()));
-                            doc.saved_revision = doc.history.current_revision();
-                            *disk = Disk::Synced { mtime };
-                        }
-                    }
+            match entry.settle(read, policy, notice) {
+                Some((content, mtime)) => {
+                    let doc = &mut entry.doc;
+                    let tx = helix_core::diff::compare_ropes(&doc.text, &content);
+                    let selection = layout.selection_of(buffer);
+                    // Unsaved edits stay their own undo step below the reload.
+                    doc.commit(&selection);
+                    doc.apply(&tx, &selection, languages);
+                    map_views(layout, buffer, tx.changes(), doc.text.slice(..));
+                    doc.commit(&selection.map(tx.changes()));
+                    entry.synced(mtime);
                 }
-                DiskRead::Unreadable(NotUtf8) => {
-                    *notice = Some(Notice::NotUtf8 { path: path.clone() })
-                }
-                DiskRead::Missed(missed_read) => missed(missed_read, path, disk, notice),
+                None => {}
             }
         }
         Reloaded::Paged(id, read) => match pageds.get_mut(id) {
-            Some(file) => match drawing_reloaded(file, read, policy, notice) {
-                Drawn::Replaced => {
-                    for tab in drawing_tabs(layout, Opened::Paged(id)) {
-                        tab.reloaded()
-                    }
-                }
-                Drawn::Kept => {}
-            },
+            Some(file) => drawing_reloaded(file, read, policy, layout, Opened::Paged(id), notice),
             None => {}
-        },
-        Reloaded::Pdf(id, read) => match (pdfs.get_mut(id), read) {
-            (Some(file), DiskRead::Changed { mut content, mtime }) => {
-                match policy.on_change(file.ink.is_modified()) {
-                    OnChange::Flag => {
-                        file.ink.disk = Disk::ChangedExternally { mtime };
-                        *notice = Some(Notice::ChangedOnDisk {
-                            path: file.ink.path.clone(),
-                        });
-                    }
-                    OnChange::Replace => {
-                        *notice = content.said.take().or(notice.take());
-                        file.ink.saved = file.replace(content);
-                        file.ink.disk = Disk::Synced { mtime };
-                        for tab in drawing_tabs(layout, Opened::Pdf(id)) {
-                            tab.reloaded()
-                        }
-                    }
-                }
-            }
-            (Some(file), DiskRead::Unreadable(error)) => {
-                drawing_reloaded(&mut file.ink, DiskRead::Unreadable(error), policy, notice);
-            }
-            (Some(file), DiskRead::Missed(read)) => {
-                drawing_reloaded(
-                    &mut file.ink,
-                    DiskRead::<ink::doc::Paged, reader::pdf::PdfError>::Missed(read),
-                    policy,
-                    notice,
-                );
-            }
-            (None, _) => {}
         },
         Reloaded::Board(id, read) => match boards.get_mut(id) {
-            Some(file) => match drawing_reloaded(file, read, policy, notice) {
-                Drawn::Replaced => {
-                    for tab in drawing_tabs(layout, Opened::Board(id)) {
+            Some(file) => drawing_reloaded(file, read, policy, layout, Opened::Board(id), notice),
+            None => {}
+        },
+        Reloaded::Pdf(id, read) => match pdfs.get_mut(id) {
+            Some(file) => match file.ink.settle(read, policy, notice) {
+                Some((mut content, mtime)) => {
+                    *notice = content.said.take().or(notice.take());
+                    file.replace(content);
+                    file.ink.synced(mtime);
+                    for tab in drawing_tabs(layout, Opened::Pdf(id)) {
                         tab.reloaded()
                     }
                 }
-                Drawn::Kept => {}
+                None => {}
             },
             None => {}
         },
-        // Images are never modified, so a change on disk always replaces the picture.
         Reloaded::Image(id, read) => match images.get_mut(id) {
-            Some(file) => match read {
-                DiskRead::Changed { content, mtime } => {
+            Some(file) => match file.settle(read, policy, notice) {
+                Some((content, mtime)) => {
                     file.stack = Stack::one(content);
                     file.modified = mtime;
-                    file.disk = Disk::Synced { mtime };
+                    file.synced(mtime);
                 }
-                DiskRead::Unreadable(error) => {
-                    *notice = Some(Notice::Unreadable {
-                        path: file.path.to_path_buf(),
-                        reason: error.to_string(),
-                    })
-                }
-                DiskRead::Missed(missed_read) => {
-                    missed(missed_read, &file.path, &mut file.disk, notice)
-                }
+                None => {}
             },
             None => {}
         },
         Reloaded::Book(id, read) => match books.get_mut(id) {
-            Some(file) => match read {
-                DiskRead::Changed { mut content, mtime } => {
-                    typeset::settle(figures, std::mem::take(&mut content.images));
-                    file.replace(content, Disk::Synced { mtime });
+            Some(file) => match file.settle(read, policy, notice) {
+                Some((mut content, mtime)) => {
+                    figures::settle(figures, std::mem::take(&mut content.images));
+                    file.replace(content);
+                    file.synced(mtime);
                     let last = file.flow.flow.roots.len() - 1;
                     for (_, pane) in layout.panes_mut() {
                         for item in pane.items_mut() {
@@ -673,104 +637,40 @@ pub fn reloaded(state: &mut State, read: Reloaded, policy: ReloadPolicy) {
                         }
                     }
                 }
-                DiskRead::Unreadable(error) => {
-                    *notice = Some(Notice::Unreadable {
-                        path: file.path.to_path_buf(),
-                        reason: error.to_string(),
-                    })
-                }
-                DiskRead::Missed(missed_read) => {
-                    missed(missed_read, &file.path, &mut file.disk, notice)
-                }
+                None => {}
             },
             None => {}
         },
         Reloaded::JsonCanvas(id, read) => match json_canvases.get_mut(id) {
-            Some(file) => match read {
-                DiskRead::Changed { content, mtime } => {
-                    match policy.on_change(file.is_modified()) {
-                        OnChange::Flag => {
-                            file.disk = Disk::ChangedExternally { mtime };
-                            *notice = Some(Notice::ChangedOnDisk {
-                                path: file.path.to_path_buf(),
-                            });
-                        }
-                        OnChange::Replace => file.replace(content, Disk::Synced { mtime }),
-                    }
+            Some(file) => match file.settle(read, policy, notice) {
+                Some((content, mtime)) => {
+                    file.replace(content);
+                    file.synced(mtime);
                 }
-                DiskRead::Unreadable(error) => {
-                    *notice = Some(Notice::Unreadable {
-                        path: file.path.to_path_buf(),
-                        reason: error.to_string(),
-                    })
-                }
-                DiskRead::Missed(missed_read) => {
-                    missed(missed_read, &file.path, &mut file.disk, notice)
-                }
+                None => {}
             },
             None => {}
         },
     }
 }
 
-/// Whether a reload put the disk's drawing in place.
-enum Drawn {
-    Replaced,
-    Kept,
-}
-
-fn drawing_reloaded<D: Drawing, E: std::fmt::Display>(
+fn drawing_reloaded<D: Drawing, E: ReadError>(
     file: &mut InkFile<D>,
     read: DiskRead<D, E>,
     policy: ReloadPolicy,
+    layout: &mut Layout,
+    opened: Opened,
     notice: &mut Option<Notice>,
-) -> Drawn {
-    match read {
-        DiskRead::Changed { content, mtime } => match policy.on_change(file.is_modified()) {
-            OnChange::Flag => {
-                file.disk = Disk::ChangedExternally { mtime };
-                *notice = Some(Notice::ChangedOnDisk {
-                    path: file.path.clone(),
-                });
-                Drawn::Kept
+) {
+    match file.settle(read, policy, notice) {
+        Some((content, mtime)) => {
+            file.edited.replace(content);
+            file.synced(mtime);
+            for tab in drawing_tabs(layout, opened) {
+                tab.reloaded()
             }
-            OnChange::Replace => {
-                file.saved = file.edited.replace(content);
-                file.disk = Disk::Synced { mtime };
-                Drawn::Replaced
-            }
-        },
-        DiskRead::Unreadable(error) => {
-            *notice = Some(Notice::Unreadable {
-                path: file.path.clone(),
-                reason: error.to_string(),
-            });
-            Drawn::Kept
         }
-        DiskRead::Missed(missed_read) => {
-            missed(missed_read, &file.path, &mut file.disk, notice);
-            Drawn::Kept
-        }
-    }
-}
-
-/// A read that found nothing to load: the file unchanged, gone, or failing to read.
-fn missed(read: Missed, path: &Path, disk: &mut Disk, notice: &mut Option<Notice>) {
-    match read {
-        Missed::Unchanged => {}
-        Missed::Missing => {
-            *disk = Disk::Deleted;
-            *notice = Some(Notice::DeletedOnDisk {
-                path: path.to_owned(),
-            });
-        }
-        Missed::Failed(error) => {
-            tracing::warn!(%error, ?path, "reload failed");
-            *notice = Some(Notice::ReloadFailed {
-                path: path.to_owned(),
-                error,
-            });
-        }
+        None => {}
     }
 }
 
@@ -797,78 +697,60 @@ pub fn write_focused(state: &mut State, dirs: Dirs, out: &mut Vec<Effect>) {
 /// `opened` saved under `path` from now on; a path naming another kind of file is refused.
 pub fn renamed(state: &mut State, file: Writable, path: PathBuf) -> Result<Writable, Notice> {
     match (file, FileKind::of(&path)) {
-        (Writable::Text(buffer), FileKind::Text(_)) => {
-            let entry = &mut state.buffers[buffer];
-            entry.path = path;
-            entry.disk = Disk::New;
+        (Writable::Text(_), FileKind::Text(_))
+        | (Writable::Paged(_), FileKind::Paged)
+        | (Writable::Board(_), FileKind::Board)
+        | (Writable::Pdf(_), FileKind::Pdf)
+        | (Writable::JsonCanvas(_), FileKind::JsonCanvas) => {
+            state.file_mut(file.into()).moved(path.into());
+            Ok(file)
         }
-        (Writable::Paged(id), FileKind::Paged) => {
-            let entry = &mut state.pageds[id];
-            entry.path = path;
-            entry.disk = Disk::New;
-        }
-        (Writable::Board(id), FileKind::Board) => {
-            let entry = &mut state.boards[id];
-            entry.path = path;
-            entry.disk = Disk::New;
-        }
-        (Writable::Pdf(id), FileKind::Pdf) => {
-            let entry = &mut state.pdfs[id].ink;
-            entry.path = path;
-            entry.disk = Disk::New;
-        }
-        (Writable::JsonCanvas(id), FileKind::JsonCanvas) => {
-            let entry = &mut state.json_canvases[id];
-            entry.path = path.into();
-            entry.disk = Disk::New;
-        }
-        (
-            Writable::Text(_),
-            FileKind::Paged
-            | FileKind::Board
-            | FileKind::Pdf
-            | FileKind::Book
-            | FileKind::JsonCanvas
-            | FileKind::Image(_),
-        )
-        | (
-            Writable::Paged(_),
-            FileKind::Text(_)
-            | FileKind::Board
-            | FileKind::Pdf
-            | FileKind::Book
-            | FileKind::JsonCanvas
-            | FileKind::Image(_),
-        )
-        | (
-            Writable::Board(_),
-            FileKind::Text(_)
-            | FileKind::Paged
-            | FileKind::Pdf
-            | FileKind::Book
-            | FileKind::JsonCanvas
-            | FileKind::Image(_),
-        )
-        | (
-            Writable::Pdf(_),
-            FileKind::Text(_)
-            | FileKind::Paged
-            | FileKind::Board
-            | FileKind::Book
-            | FileKind::JsonCanvas
-            | FileKind::Image(_),
-        )
-        | (
-            Writable::JsonCanvas(_),
-            FileKind::Text(_)
-            | FileKind::Paged
-            | FileKind::Board
-            | FileKind::Pdf
-            | FileKind::Book
-            | FileKind::Image(_),
-        ) => {
-            return Err(Notice::WrongExtension { path });
+        // Every other pairing names a kind of file this one can't be written as.
+        _ => Err(Notice::WrongExtension { path }),
+    }
+}
+
+// Text being typed on a drawing and card drafts go into their files before a write reads them.
+fn flush_pending(state: &mut State, which: impl Fn(Opened) -> bool) -> Result<(), Notice> {
+    let State {
+        layout,
+        pageds,
+        boards,
+        pdfs,
+        json_canvases,
+        fonts,
+        ..
+    } = state;
+    for item in (layout.panes_mut()).flat_map(|(_, pane)| pane.items_mut().iter_mut()) {
+        match &mut item.tab {
+            Tab::Ink(ink) if which(ink.opened()) => match ink {
+                InkTabs::Paged(tab) => match (tab.file(), &mut tab.hand.doing) {
+                    (file, Doing::Typing(open)) => typing::settle(open, &mut pageds[file], fonts)?,
+                    (_, Doing::Ink { .. }) => {}
+                },
+                InkTabs::Board(tab) => match (tab.file(), &mut tab.hand.doing) {
+                    (file, Doing::Typing(open)) => typing::settle(open, &mut boards[file], fonts)?,
+                    (_, Doing::Ink { .. }) => {}
+                },
+                InkTabs::Pdf(tab) => match (tab.file(), &mut tab.hand.doing) {
+                    (file, Doing::Typing(open)) => {
+                        typing::settle(open, &mut pdfs[file].ink, fonts)?
+                    }
+                    (_, Doing::Ink { .. }) => {}
+                },
+            },
+            Tab::JsonCanvas(tab) if which(Opened::JsonCanvas(tab.file())) => {
+                match (tab.file(), &mut tab.doing) {
+                    (file, json_canvas::Doing::Writing(writing)) => json_canvases[file]
+                        .keep(&mut writing.draft, &writing.written)
+                        .map_err(|refused| Notice::JsonCanvasRefused {
+                            reason: refused.to_string(),
+                        })?,
+                    (_, json_canvas::Doing::Arranging(_)) => {}
+                }
+            }
+            Tab::Ink(_) | Tab::JsonCanvas(_) | Tab::Text(_) | Tab::Image(_) | Tab::Book(_) => {}
         }
     }
-    Ok(file)
+    Ok(())
 }

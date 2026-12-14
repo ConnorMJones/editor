@@ -6,8 +6,8 @@ use model::notice::Notice;
 use model::picture::{Bitmap, Encoding};
 use model::sheet::{Fit, PageSize, SheetView, Zoom};
 use state::project::session;
+use state::render::figures::Probe;
 use state::render::markdown::{ImagePlace, LocalImage};
-use state::render::typeset::Probe;
 use state::view::tab::Tab;
 use state::viewer::ImageTab;
 

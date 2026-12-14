@@ -5,18 +5,17 @@ use gpui::{
     AnyElement, App, Context, IntoElement, ListAlignment, ListOffset, ListState, Pixels,
     WeakEntity, Window, div, list, prelude::*, px,
 };
-use gpui::{DispatchPhase, MouseButton, MouseUpEvent, ScrollWheelEvent, canvas};
+use gpui::{DispatchPhase, ScrollWheelEvent, canvas};
 use helix_core::SmallVec;
 use model::scroll_bar::Thumb;
 use model::sheet::Zoom;
 use model::units::Px;
 use slotmap::SecondaryMap;
 use state::book::{BookFile, BookId, BookTab};
-use state::reading::Press;
 use state::render::document::{DocumentScroll, DocumentState, Parsed, Placed, TopItem};
+use state::render::figures::{Figures, each_figure, each_image};
 use state::render::flow::{Flow, Origin};
 use state::render::markdown::LocalImage;
-use state::render::typeset::{Figures, each_figure, each_image};
 use state::text::buffer::BufferId;
 use state::view::layout::PaneId;
 use state::view::layout::TabLayout;
@@ -508,18 +507,11 @@ pub fn body(workspace: &Workspace, pane: PaneId, cx: &mut Context<Workspace>) ->
                     )
                     .child(zoom_wheel);
                 match cache.shows {
-                    Flowing::Book(book) => div()
+                    Flowing::Book(_) => div()
                         .flex_1()
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(move |this, _: &MouseUpEvent, _, cx| {
-                                state::book::press(&mut this.state, pane, book, None, Press::Up);
-                                this.changed(cx);
-                            }),
-                        )
                         .child(shown)
                         .into_any_element(),
                     Flowing::Note(_) => shown.into_any_element(),

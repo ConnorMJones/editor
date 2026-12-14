@@ -12,6 +12,7 @@ use helix_core::SmallVec;
 use model::typeset::PageHash;
 use reader::pdf::{Bgra, Document, Grid, Level, PdfError, TILE, Tile, TileBlock};
 
+use crate::budget::{self, Held, Images};
 use crate::workspace::Workspace;
 
 pub const TILE_BYTES_KEPT: usize = 384 << 20;
@@ -22,8 +23,13 @@ pub const HEAVY: Duration = Duration::from_millis(50);
 #[derive(Default)]
 pub struct PageTiles {
     pub frame: Arc<AtomicU64>,
-    pub entries: HashMap<TileKey, TileEntry>,
-    pub costs: HashMap<(usize, usize), Cost>,
+    pub pages: HashMap<PageKey, PageCache>,
+}
+
+#[derive(Default)]
+pub struct PageCache {
+    pub cost: Option<Cost>,
+    pub tiles: HashMap<TileAt, TileEntry>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,17 +39,16 @@ pub enum Cost {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub enum TileKey {
-    Document {
-        document: SameDocument,
-        tile: Tile,
-    },
-    Content {
-        hash: PageHash,
-        level: Level,
-        column: u16,
-        row: u16,
-    },
+pub enum PageKey {
+    Document { document: SameDocument, page: usize },
+    Content(PageHash),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TileAt {
+    pub level: Level,
+    pub column: u16,
+    pub row: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +76,7 @@ pub enum TileState {
 
 pub enum Rendered {
     Done(Result<Vec<(Tile, Bgra)>, PdfError>, Duration),
-    Stale(SmallVec<[Tile; 16]>),
+    Stale(SmallVec<[TileAt; 16]>),
 }
 
 pub enum Looked {
@@ -80,6 +85,7 @@ pub enum Looked {
     Missing,
 }
 
+#[derive(Clone)]
 pub struct PageOnScreen {
     pub document: Arc<Document>,
     pub page: usize,
@@ -166,43 +172,17 @@ pub fn tiles_for(
     });
     let mut cache = tiles.borrow_mut();
     let frame = cache.frame.load(Ordering::Relaxed);
-    let whole_block = TileBlock {
-        page: *page,
-        level: whole,
-        columns: 0..1,
-        rows: 0..1,
-    };
-    let under = match look(
-        &cache,
-        key(document, *content, whole_tile(*page, whole)),
-        frame,
-    ) {
-        Looked::Ready(image) => Some(image),
-        Looked::Waiting => None,
-        Looked::Missing => {
-            queue(
-                &mut cache,
-                workspace,
-                document,
-                *content,
-                whole_block,
-                frame,
-                cx,
-            );
-            None
-        }
-    };
+    let this = page_key(document, *content, *page);
+    let under = whole_page(&mut cache, workspace, document, &this, *page, frame, cx);
+    let held = cache.pages.get(&this);
+    let cost = held.and_then(|held| held.cost);
     let exact: SmallVec<[(Tile, Looked); 32]> = (wanted.into_iter())
-        .map(|tile| (tile, look(&cache, key(document, *content, tile), frame)))
+        .map(|tile| (tile, look(held, TileAt::of(tile), frame)))
         .collect();
     let missing = (exact.iter())
         .filter(|(_, looked)| matches!(looked, Looked::Missing))
         .map(|(tile, _)| tile);
     let mut strips: SmallVec<[TileBlock; 8]> = SmallVec::new();
-    let cost = cache
-        .costs
-        .get(&(Arc::as_ptr(document) as usize, *page))
-        .copied();
     for tile in missing {
         let rows = match cost {
             Some(Cost::Heavy) => tile.row..tile.row + 1,
@@ -242,7 +222,7 @@ pub fn tiles_for(
     )
     .entered();
     for strip in strips {
-        queue(&mut cache, workspace, document, *content, strip, frame, cx);
+        queue(&mut cache, workspace, document, &this, strip, frame, cx);
     }
     let gaps: SmallVec<[Bounds<Pixels>; 32]> = (exact.iter())
         .filter_map(|(tile, looked)| match looked {
@@ -250,40 +230,28 @@ pub fn tiles_for(
             Looked::Waiting | Looked::Missing => Some(placed(*tile)),
         })
         .collect();
+    let ready_on = |key: &PageKey| {
+        (cache.pages.get(key).into_iter())
+            .flat_map(|held| held.tiles.iter())
+            .filter_map(|(at, entry)| match &entry.state {
+                TileState::Ready(image) => Some((at.on(*page), entry, image)),
+                TileState::Queued | TileState::Failed => None,
+            })
+    };
     let mut shown: SmallVec<[TileShown; 16]> = SmallVec::new();
     // Until a rebuilt page has its own tiles, the page it replaced stands in, not white.
     let mut replaced: SmallVec<[(Tile, Arc<RenderImage>); 16]> = match content {
         Content::Hashed {
             hash,
             before: Some(before),
-        } if before != hash => (cache.entries.iter())
-            .filter_map(|(key, entry)| match (key, &entry.state) {
-                (
-                    &TileKey::Content {
-                        hash: old,
-                        level: at,
-                        column,
-                        row,
-                    },
-                    TileState::Ready(image),
-                ) if old == *before => {
-                    let tile = Tile {
-                        page: *page,
-                        level: at,
-                        column,
-                        row,
-                    };
-                    let needed = (at == whole && under.is_none())
-                        || gaps.iter().any(|gap| placed(tile).intersects(gap));
-                    needed.then(|| {
-                        entry.wanted.store(frame, Ordering::Relaxed);
-                        (tile, image.clone())
-                    })
-                }
-                (
-                    TileKey::Content { .. } | TileKey::Document { .. },
-                    TileState::Ready(_) | TileState::Queued | TileState::Failed,
-                ) => None,
+        } if before != hash => ready_on(&PageKey::Content(*before))
+            .filter(|(tile, ..)| {
+                (tile.level == whole && under.is_none())
+                    || gaps.iter().any(|gap| placed(*tile).intersects(gap))
+            })
+            .map(|(tile, entry, image)| {
+                entry.wanted.store(frame, Ordering::Relaxed);
+                (tile, image.clone())
             })
             .collect(),
         Content::Hashed { .. } | Content::Document => SmallVec::new(),
@@ -297,48 +265,15 @@ pub fn tiles_for(
         bounds: *area,
         image,
     }));
-    let mut stand_ins: SmallVec<[(Tile, Arc<RenderImage>); 16]> = (cache.entries.iter())
-        .filter_map(|(key, entry)| {
-            let tile = match (key, content) {
-                (
-                    TileKey::Document {
-                        document: same,
-                        tile,
-                    },
-                    Content::Document,
-                ) if Arc::ptr_eq(&same.0, document) && tile.page == *page => *tile,
-                (
-                    &TileKey::Content {
-                        hash,
-                        level,
-                        column,
-                        row,
-                    },
-                    Content::Hashed { hash: shown, .. },
-                ) if hash == *shown => Tile {
-                    page: *page,
-                    level,
-                    column,
-                    row,
-                },
-                (
-                    TileKey::Document { .. } | TileKey::Content { .. },
-                    Content::Document | Content::Hashed { .. },
-                ) => {
-                    return None;
-                }
-            };
-            match &entry.state {
-                TileState::Ready(image)
-                    if tile.level != level
-                        && tile.level != whole
-                        && gaps.iter().any(|gap| placed(tile).intersects(gap)) =>
-                {
-                    entry.wanted.store(frame, Ordering::Relaxed);
-                    Some((tile, image.clone()))
-                }
-                TileState::Ready(_) | TileState::Queued | TileState::Failed => None,
-            }
+    let mut stand_ins: SmallVec<[(Tile, Arc<RenderImage>); 16]> = ready_on(&this)
+        .filter(|(tile, ..)| {
+            tile.level != level
+                && tile.level != whole
+                && gaps.iter().any(|gap| placed(*tile).intersects(gap))
+        })
+        .map(|(tile, entry, image)| {
+            entry.wanted.store(frame, Ordering::Relaxed);
+            (tile, image.clone())
         })
         .collect();
     stand_ins.sort_by_key(|(tile, _)| tile.level);
@@ -356,7 +291,7 @@ pub fn tiles_for(
     shown
 }
 
-pub fn prefetch(
+fn prefetch(
     tiles: &Rc<RefCell<PageTiles>>,
     workspace: &WeakEntity<Workspace>,
     document: &Arc<Document>,
@@ -364,17 +299,25 @@ pub fn prefetch(
     page: usize,
     cx: &mut App,
 ) {
-    let Some(size) = document.pages.sizes().get(page) else {
-        return;
-    };
-    let whole = Level::whole_page(*size);
     let mut cache = tiles.borrow_mut();
     let frame = cache.frame.load(Ordering::Relaxed);
-    match look(
-        &cache,
-        key(document, content, whole_tile(page, whole)),
-        frame,
-    ) {
+    let key = page_key(document, content, page);
+    whole_page(&mut cache, workspace, document, &key, page, frame, cx);
+}
+
+fn whole_page(
+    cache: &mut PageTiles,
+    workspace: &WeakEntity<Workspace>,
+    document: &Arc<Document>,
+    key: &PageKey,
+    page: usize,
+    frame: u64,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let whole = Level::whole_page(*document.pages.sizes().get(page)?);
+    match look(cache.pages.get(key), TileAt::whole(whole), frame) {
+        Looked::Ready(image) => Some(image),
+        Looked::Waiting => None,
         Looked::Missing => {
             let block = TileBlock {
                 page,
@@ -382,38 +325,24 @@ pub fn prefetch(
                 columns: 0..1,
                 rows: 0..1,
             };
-            queue(&mut cache, workspace, document, content, block, frame, cx)
+            queue(cache, workspace, document, key, block, frame, cx);
+            None
         }
-        Looked::Ready(_) | Looked::Waiting => {}
     }
 }
 
-fn whole_tile(page: usize, level: Level) -> Tile {
-    Tile {
-        page,
-        level,
-        column: 0,
-        row: 0,
-    }
-}
-
-fn key(document: &Arc<Document>, content: Content, tile: Tile) -> TileKey {
+fn page_key(document: &Arc<Document>, content: Content, page: usize) -> PageKey {
     match content {
-        Content::Document => TileKey::Document {
+        Content::Document => PageKey::Document {
             document: SameDocument(document.clone()),
-            tile,
+            page,
         },
-        Content::Hashed { hash, .. } => TileKey::Content {
-            hash,
-            level: tile.level,
-            column: tile.column,
-            row: tile.row,
-        },
+        Content::Hashed { hash, .. } => PageKey::Content(hash),
     }
 }
 
-fn look(cache: &PageTiles, key: TileKey, frame: u64) -> Looked {
-    match cache.entries.get(&key) {
+fn look(held: Option<&PageCache>, at: TileAt, frame: u64) -> Looked {
+    match held.and_then(|held| held.tiles.get(&at)) {
         Some(entry) => {
             entry.wanted.store(frame, Ordering::Relaxed);
             match &entry.state {
@@ -429,34 +358,31 @@ fn queue(
     cache: &mut PageTiles,
     workspace: &WeakEntity<Workspace>,
     document: &Arc<Document>,
-    content: Content,
+    key: &PageKey,
     block: TileBlock,
     frame: u64,
     cx: &mut App,
 ) {
-    let tiles: SmallVec<[Tile; 16]> = (block.rows.clone())
+    let tiles: SmallVec<[TileAt; 16]> = (block.rows.clone())
         .flat_map(|row| {
-            block.columns.clone().map(move |column| Tile {
-                page: block.page,
+            block.columns.clone().map(move |column| TileAt {
                 level: block.level,
                 column,
                 row,
             })
         })
         .collect();
+    let held = cache.pages.entry(key.clone()).or_default();
     let wanted: SmallVec<[Arc<AtomicU64>; 16]> = (tiles.iter())
-        .map(|tile| {
-            let entry = cache
-                .entries
-                .entry(key(document, content, *tile))
-                .or_insert_with(|| TileEntry {
-                    wanted: Arc::new(AtomicU64::new(frame)),
-                    state: TileState::Queued,
-                });
+        .map(|at| {
+            let entry = held.tiles.entry(*at).or_insert_with(|| TileEntry {
+                wanted: Arc::new(AtomicU64::new(frame)),
+                state: TileState::Queued,
+            });
             entry.wanted.clone()
         })
         .collect();
-    let (now, rendering, block_page) = (cache.frame.clone(), document.clone(), block.page);
+    let (now, rendering) = (cache.frame.clone(), document.clone());
     let job = cx.background_spawn(async move {
         let current = now.load(Ordering::Relaxed);
         let since = (wanted.iter())
@@ -471,42 +397,37 @@ fn queue(
             Some(_) | None => Rendered::Stale(tiles),
         }
     });
-    let (workspace, document) = (workspace.clone(), document.clone());
+    let (workspace, key) = (workspace.clone(), key.clone());
     cx.spawn(async move |cx| {
         let rendered = job.await;
         workspace.update(cx, |this, cx| {
             let mut cache = this.page_tiles.borrow_mut();
-            let key = |tile: Tile| key(&document, content, tile);
+            let Some(held) = cache.pages.get_mut(&key) else {
+                return;
+            };
             match rendered {
                 Rendered::Stale(tiles) => {
                     let _span =
                         tracing::trace_span!("pdf tiles stale", count = tiles.len()).entered();
-                    for tile in tiles {
-                        cache.entries.remove(&key(tile));
+                    for at in tiles {
+                        held.tiles.remove(&at);
                     }
                 }
                 Rendered::Done(Err(error), _) => {
                     tracing::warn!(%error, "rendering page tiles failed")
                 }
                 Rendered::Done(Ok(rendered), took) => {
-                    let cost = match took {
+                    held.cost = Some(match took {
                         took if took > HEAVY => Cost::Heavy,
                         _ => Cost::Light,
-                    };
-                    let page = (Arc::as_ptr(&document) as usize, block_page);
-                    match (cache.costs.get(&page), cost) {
-                        (Some(Cost::Heavy), Cost::Light) => {}
-                        (Some(Cost::Heavy | Cost::Light) | None, cost) => {
-                            cache.costs.insert(page, cost);
-                        }
-                    }
+                    });
                     for (tile, bgra) in rendered {
                         let image = image::RgbaImage::from_raw(
                             u32::from(bgra.width),
                             u32::from(bgra.height),
                             bgra.pixels,
                         );
-                        match (cache.entries.get_mut(&key(tile)), image) {
+                        match (held.tiles.get_mut(&TileAt::of(tile)), image) {
                             (Some(entry), Some(pixels)) => {
                                 entry.state = TileState::Ready(Arc::new(RenderImage::new(
                                     SmallVec::from_elem(image::Frame::new(pixels), 1),
@@ -526,30 +447,79 @@ fn queue(
 
 pub fn evict(tiles: &mut PageTiles, window: &mut Window, cx: &mut App) {
     let frame = tiles.frame.load(Ordering::Relaxed);
-    let since = |entry: &TileEntry| frame.saturating_sub(entry.wanted.load(Ordering::Relaxed));
-    tiles
-        .entries
-        .retain(|_, entry| match (&entry.state, since(entry)) {
-            (TileState::Queued | TileState::Failed, 0..=FRAMES_BEFORE_STALE) => true,
-            (TileState::Queued | TileState::Failed, _) => false,
-            (TileState::Ready(_), _) => true,
-        });
-    let trimmed = crate::budget::keep_within(
-        &mut tiles.entries,
-        TILE_BYTES_KEPT,
-        since,
-        |entry| match &entry.state {
-            TileState::Ready(image) => Some(image),
-            TileState::Queued | TileState::Failed => None,
-        },
-        window,
-        cx,
-    );
+    for held in tiles.pages.values_mut() {
+        held.tiles
+            .retain(|_, entry| match (&entry.state, entry.age(frame)) {
+                (TileState::Queued | TileState::Failed, 0..=FRAMES_BEFORE_STALE) => true,
+                (TileState::Queued | TileState::Failed, _) => false,
+                (TileState::Ready(_), _) => true,
+            });
+    }
+    // A page's cost goes with its last tile, so a page shown again is measured again.
+    tiles.pages.retain(|_, held| !held.tiles.is_empty());
+    let trimmed = budget::keep_within(tiles, TILE_BYTES_KEPT, window, cx);
     let (kept, dropped) = (trimmed.kept, trimmed.dropped);
     let _span = tracing::trace_span!("pdf tiles kept", bytes = kept, dropped).entered();
     tiles.frame.store(frame + 1, Ordering::Relaxed);
 }
 
+impl Images for PageTiles {
+    type Key = (PageKey, TileAt);
+
+    fn held(&self) -> impl Iterator<Item = Held<(PageKey, TileAt)>> {
+        let frame = self.frame.load(Ordering::Relaxed);
+        (self.pages.iter()).flat_map(move |(key, held)| {
+            (held.tiles.iter()).filter_map(move |(at, entry)| match &entry.state {
+                TileState::Ready(image) => Some(Held {
+                    key: (key.clone(), *at),
+                    age: entry.age(frame),
+                    bytes: budget::bytes(image),
+                }),
+                TileState::Queued | TileState::Failed => None,
+            })
+        })
+    }
+
+    fn remove(&mut self, (key, at): &(PageKey, TileAt)) -> Option<Arc<RenderImage>> {
+        match self.pages.get_mut(key)?.tiles.remove(at)?.state {
+            TileState::Ready(image) => Some(image),
+            TileState::Queued | TileState::Failed => None,
+        }
+    }
+}
+
+impl TileEntry {
+    pub fn age(&self, frame: u64) -> u64 {
+        frame.saturating_sub(self.wanted.load(Ordering::Relaxed))
+    }
+}
+
+impl TileAt {
+    pub fn of(tile: Tile) -> TileAt {
+        TileAt {
+            level: tile.level,
+            column: tile.column,
+            row: tile.row,
+        }
+    }
+
+    pub fn whole(level: Level) -> TileAt {
+        TileAt {
+            level,
+            column: 0,
+            row: 0,
+        }
+    }
+
+    pub fn on(self, page: usize) -> Tile {
+        Tile {
+            page,
+            level: self.level,
+            column: self.column,
+            row: self.row,
+        }
+    }
+}
 impl PartialEq for SameDocument {
     fn eq(&self, other: &SameDocument) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -562,4 +532,30 @@ impl std::hash::Hash for SameDocument {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         Arc::as_ptr(&self.0).hash(state)
     }
+}
+
+// The tiles of each page on screen, in order. The pages just before and after are fetched ahead.
+pub fn shown_pages(
+    tiles: &Rc<RefCell<PageTiles>>,
+    workspace: &WeakEntity<Workspace>,
+    pages: &[PageOnScreen],
+    view: Bounds<Pixels>,
+    around: impl Fn(usize) -> Option<(Arc<Document>, Content)>,
+    window: &mut Window,
+    cx: &mut App,
+) -> SmallVec<[SmallVec<[TileShown; 16]>; 4]> {
+    let shown = (pages.iter())
+        .map(|page| tiles_for(tiles, workspace, page, view, window, cx))
+        .collect();
+    let ends = (pages.first().zip(pages.last())).map(|(first, last)| (first.page, last.page));
+    let neighbours = ends
+        .into_iter()
+        .flat_map(|(first, last)| [first.checked_sub(1), Some(last + 1)]);
+    for page in neighbours.flatten() {
+        match around(page) {
+            Some((document, content)) => prefetch(tiles, workspace, &document, content, page, cx),
+            None => {}
+        }
+    }
+    shown
 }

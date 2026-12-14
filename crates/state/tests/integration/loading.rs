@@ -3,9 +3,11 @@ use std::fs;
 use helix_core::Selection;
 use model::command::{Command, PickerCommand, PickerKind};
 use model::notice::Notice;
+use model::typeset::LineColumn;
 use state::apply::apply;
+use state::file::Disk;
+use state::file::Target;
 use state::job::{self, Job};
-use state::text::buffer::{Disk, Position, Target};
 use state::{Effect, State};
 
 use crate::harness::{Harness, canonical};
@@ -79,7 +81,7 @@ fn open_reads_in_a_job_and_shows_the_file_once_read() {
         buffer.doc.highlight.syntax().is_some(),
         "parsed off the UI thread"
     );
-    assert!(matches!(buffer.disk, Disk::Synced { .. }));
+    assert!(matches!(buffer.file.disk, Disk::Synced { .. }));
 }
 
 #[test]
@@ -105,7 +107,7 @@ fn commands_before_the_read_lands_act_on_what_the_pane_shows() {
 
     finish(&mut h, held);
     assert_eq!(h.doc().text, "disk\n");
-    assert!(!h.doc().is_modified());
+    assert!(!h.modified());
     assert!(!dir.path().join("b.txt").exists());
 }
 
@@ -115,7 +117,10 @@ fn missing_files_open_as_new() {
     let mut h = Harness::new(dir.path());
     h.keys(":o new.txt<ret>");
     assert_eq!(h.doc().text, "");
-    assert_eq!(h.state.buffers.values().next().unwrap().disk, Disk::New);
+    assert_eq!(
+        h.state.buffers.values().next().unwrap().file.disk,
+        Disk::New
+    );
 }
 
 #[test]
@@ -163,7 +168,7 @@ fn grep_jump_waits_for_the_text() {
     assert_eq!(read.waiting[0].pane, focus);
     assert_eq!(
         read.waiting[0].to,
-        Some(Target::Position(Position { line: 1, column: 4 }))
+        Some(Target::Position(LineColumn { line: 1, column: 4 }))
     );
     finish(&mut h, held);
     assert_eq!(h.state.layout.focus(), focus);

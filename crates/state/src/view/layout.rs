@@ -1,9 +1,10 @@
 use helix_core::Selection;
 
+use crate::file::Opened;
 use crate::render::document::{DocumentSeen, DocumentState};
 use crate::render::pages::{PagesSeen, PagesState};
 use crate::text::buffer::BufferId;
-use crate::view::tab::{BesideMut, Opened, Showing, ShowingMut, Tab, TextTabs};
+use crate::view::tab::{BesideMut, Showing, ShowingMut, Tab, TextTabs};
 use crate::view::text_view::TextView;
 
 pub use panes::{

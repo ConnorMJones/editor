@@ -8,6 +8,7 @@ use ink::text::{FontFamily, Fonts, Inked, TextStyle, Wrap};
 use library::Place;
 use library::{Highlight, Notebook};
 use model::color::Rgb;
+use model::command::{DrawingCommand, InkCommand};
 use model::geom::Point;
 use model::mode::Mode;
 use model::notice::Notice;
@@ -22,7 +23,7 @@ use state::project::session;
 use state::reading::{Found, Notes, Press, ReaderKind, Reading, Taps, Unlisted};
 use state::view::tab::Tab;
 
-use crate::drawing::{draw, line};
+use crate::drawing::{draw, line, tap, typing};
 use crate::harness::Harness;
 
 pub fn write_pdf(path: &Path) {
@@ -84,7 +85,7 @@ fn tab(h: &Harness) -> &PdfTab {
 }
 
 fn marks(h: &Harness) -> usize {
-    let paged = h.state.pdfs[tab(h).file()].ink.edited.drawing();
+    let paged = h.state.pdfs[tab(h).file()].ink.edited.get();
     let first = PageLayer {
         page: PageIndex(0),
         layer: ink::doc::LayerIndex(0),
@@ -100,7 +101,7 @@ fn a_pdf_opens_to_be_read_over_its_pages() {
     h.keys(":o paper.pdf<ret>");
     assert_eq!(tab(&h).mode, PdfMode::Read(Reading::Idle));
     assert_eq!(input::context(&h.state), Context::PdfRead);
-    let paged = h.state.pdfs[tab(&h).file()].ink.edited.drawing();
+    let paged = h.state.pdfs[tab(&h).file()].ink.edited.get();
     assert_eq!(paged.stack().sizes().len(), 3);
     h.keys("pnpn");
     assert_eq!(tab(&h).view.centre.page, Page(2));
@@ -130,7 +131,7 @@ fn tool_keys_wait_for_markup_and_esc_reads_again() {
     let pages = h.state.pdfs[tab(&h).file()]
         .ink
         .edited
-        .drawing()
+        .get()
         .stack()
         .sizes()
         .len();
@@ -417,7 +418,7 @@ fn markup_written_into_the_pdf_comes_back_when_it_opens_again() {
     );
     assert!(
         !h.state
-            .is_modified(state::view::tab::Opened::Pdf(tab(&h).file()))
+            .is_modified(state::file::Opened::Pdf(tab(&h).file()))
     );
     assert!(on_disk_blob(&h).is_some());
     let paper = state::project::path::RelPath::parse("paper.pdf").unwrap();
@@ -583,7 +584,7 @@ fn export_notes_edits_an_open_note_and_its_page_links_open_the_pdf_there() {
     let text = h.doc().text.to_string();
     assert!(text.starts_with("typed top\n"), "{text}");
     assert!(text.contains("[[paper.pdf#page=2&note="), "{text}");
-    assert!(h.doc().is_modified(), "left for the writer to save");
+    assert!(h.modified(), "left for the writer to save");
 
     h.keys("gg/page=2<ret>gf");
     assert_eq!(tab(&h).view.centre.page, Page(1));
@@ -720,4 +721,38 @@ fn ctrl_v_carries_the_one_line_comment_into_the_full_view() {
     h.keys("I<esc><esc>");
     assert!(notebook(&h).highlights.is_empty());
     assert_eq!(tab(&h).mode, PdfMode::Read(Reading::Idle));
+}
+
+#[test]
+fn inking_while_reading_names_the_key_that_marks_up() {
+    let dir = tempfile::tempdir().unwrap();
+    write_pdf(&dir.path().join("paper.pdf"));
+    let mut h = Harness::new(dir.path());
+    h.keys(":o paper.pdf<ret>");
+    h.run(|state, out| {
+        state::drawing::command::command(state, DrawingCommand::Ink(InkCommand::NewLayer), out)
+    });
+    let notice = h.state.notice.as_ref().map(ToString::to_string);
+    assert_eq!(notice.as_deref(), Some("z tab marks the PDF up"));
+    h.keys("z<tab>");
+    assert_eq!(tab(&h).mode, PdfMode::Markup);
+}
+
+#[test]
+fn writing_a_pdf_keeps_the_text_still_being_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    write_pdf(&dir.path().join("paper.pdf"));
+    let mut h = Harness::new(dir.path());
+    h.keys(":o paper.pdf<ret>z<tab>tt");
+    tap(&mut h, (100.0, 100.0));
+    h.keys("kept<C-k><C-s>");
+    assert!(typing(&h), "the text stays open");
+    assert!(
+        matches!(h.state.notice, Some(Notice::Written { .. })),
+        "{:?}",
+        h.state.notice
+    );
+    let mut again = Harness::new(dir.path());
+    again.keys(":o paper.pdf<ret>");
+    assert_eq!(marks(&again), 1, "the typed text was written into the PDF");
 }

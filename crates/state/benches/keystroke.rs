@@ -31,7 +31,7 @@ fn keystroke(c: &mut Criterion) {
         Root::open(dir.path()).unwrap(),
         helix_core::config::default_lang_loader(),
         model::config::TabsConfig::default(),
-        state::render::typeset::Look {
+        state::render::figures::Look {
             text: model::color::Rgb { r: 0, g: 0, b: 0 },
             prose_size: model::units::Pt(12.0),
             palette: model::color::Palette([model::color::Rgb { r: 0, g: 0, b: 0 }; 16]),

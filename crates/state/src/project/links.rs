@@ -14,13 +14,14 @@ use model::config::OpenAs;
 use model::notice::Notice;
 
 use crate::apply::{self, FocusedText, focused_text};
+use crate::file::Target;
 use crate::json_canvas::JsonCanvasId;
 use crate::project::files::FileIndex;
 use crate::project::path::TextKind;
 use crate::project::path::{Folder, RelPath};
 use crate::reading::{Landing, Locate};
 use crate::render::markdown::{self, BlockKind, LinkTarget, Markdown, WikiLink};
-use crate::text::buffer::{BufferId, Target, TextDoc};
+use crate::text::buffer::{BufferId, TextDoc};
 use crate::view::layout::{NotInLayout, PaneId};
 use crate::view::panes::Arrive;
 use crate::{Confirm, Effect, Overlay, State};
@@ -306,8 +307,11 @@ pub fn follow(
         (LinkTarget::Path { path, heading }, _) => (Dest::Path(path.as_str()), heading.as_deref()),
     };
     let path = match from {
-        LinkFrom::Note(note) => state.buffers.get(note).map(|buffer| buffer.path.as_path()),
-        LinkFrom::JsonCanvas(canvas) => state.json_canvases.get(canvas).map(|canvas| &*canvas.path),
+        LinkFrom::Note(note) => state.buffers.get(note).map(|buffer| &*buffer.file.path),
+        LinkFrom::JsonCanvas(canvas) => state
+            .json_canvases
+            .get(canvas)
+            .map(|canvas| &*canvas.file.path),
     };
     // Notes outside the vault resolve from its root.
     let note = path.and_then(|path| RelPath::new(state.project.root.path(), path).ok());
@@ -455,7 +459,7 @@ pub fn goto_file(state: &mut State, out: &mut Vec<Effect>) {
     let cursor = text.char_to_byte(range.cursor(text));
     let line = text.byte_to_line(cursor);
     let line_start = text.line_to_byte(line);
-    let path = state.buffers[buffer].path.clone();
+    let path = state.buffers[buffer].file.path.clone();
     let link = match state.buffers[buffer].kind {
         TextKind::Markdown => {
             let content = std::borrow::Cow::<str>::from(text.line(line));

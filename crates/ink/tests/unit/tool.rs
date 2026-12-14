@@ -1,10 +1,10 @@
 use ink::brush::Size;
 use ink::doc::{Background, Board, Drawing, Ink, LayerIndex, MarkChange, Placement, ShapeKind};
 use ink::geom::{Affine, Point, Rect, Surface};
-use ink::history::Edited;
 use ink::input::Sample;
 use ink::tool::{Gather, Grip, Handle, Outcome, PenInput, Selecting, ToolKind, Tools, Using};
 use model::color::Rgb;
+use model::history::Edited;
 
 use crate::{brush, paint, sample, wave, window};
 
@@ -81,9 +81,9 @@ fn gesture(
 
 /// Commits what `kind` proposes over `points`.
 fn commit(edited: &mut Edited<Board>, tools: &mut Hand, kind: ToolKind, points: &[(f32, f32)]) {
-    match gesture(tools, kind, edited.drawing(), &path(points)) {
+    match gesture(tools, kind, edited.get(), &path(points)) {
         Outcome::Commit(change) => {
-            edited.commit(change.into()).unwrap();
+            edited.try_step(|board| board.apply(change.into())).unwrap();
         }
         other => panic!("{other:?}"),
     }
@@ -108,7 +108,7 @@ fn two_strokes(tools: &mut Hand) -> Edited<Board> {
 }
 
 fn bounds(edited: &Edited<Board>) -> Vec<Rect<Surface>> {
-    (edited.drawing().marks(LayerIndex(0)).unwrap().iter())
+    (edited.get().marks(LayerIndex(0)).unwrap().iter())
         .map(|(_, mark)| mark.bounds())
         .collect()
 }
@@ -123,7 +123,7 @@ fn picked(tools: &Hand) -> usize {
 #[test]
 fn lifting_the_brush_proposes_the_stroke() {
     let board = board();
-    let board = board.drawing();
+    let board = board.get();
     let mut tools = tools();
     let samples = wave::<Surface>(50);
     let (first, rest) = samples.split_first().unwrap();
@@ -164,7 +164,7 @@ fn input_without_a_stroke_is_ignored() {
         for kind in kinds {
             assert!(
                 matches!(
-                    tools.input(kind, input, board.drawing(), reach()),
+                    tools.input(kind, input, board.get(), reach()),
                     Outcome::Ignored
                 ),
                 "{kind:?}"
@@ -195,12 +195,12 @@ fn erasing_removes_the_strokes_crossed_in_one_step() {
         target: LayerIndex(0),
         sample: *first,
     };
-    tools.input(ToolKind::Eraser, down, edited.drawing(), reach());
+    tools.input(ToolKind::Eraser, down, edited.get(), reach());
     for sample in &rest[..rest.len() - 1] {
         tools.input(
             ToolKind::Eraser,
             PenInput::Move(*sample),
-            edited.drawing(),
+            edited.get(),
             reach(),
         );
     }
@@ -213,15 +213,15 @@ fn erasing_removes_the_strokes_crossed_in_one_step() {
     let Outcome::Commit(change) = tools.input(
         ToolKind::Eraser,
         PenInput::Up(rest[rest.len() - 1]),
-        edited.drawing(),
+        edited.get(),
         reach(),
     ) else {
         panic!("the eraser proposes a removal");
     };
-    edited.commit(change.into()).unwrap();
-    assert_eq!(edited.drawing().marks(LayerIndex(0)).unwrap().len(), 1);
+    edited.try_step(|board| board.apply(change.into())).unwrap();
+    assert_eq!(edited.get().marks(LayerIndex(0)).unwrap().len(), 1);
     edited.undo().unwrap();
-    assert_eq!(edited.drawing().marks(LayerIndex(0)).unwrap().len(), 2);
+    assert_eq!(edited.get().marks(LayerIndex(0)).unwrap().len(), 2);
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn a_lasso_picks_the_marks_it_encloses() {
     gesture(
         &mut tools,
         ToolKind::Select(Gather::Lasso),
-        edited.drawing(),
+        edited.get(),
         &path(&lasso),
     );
     assert_eq!(picked(&tools), 1);
@@ -252,7 +252,7 @@ fn a_lasso_picks_the_marks_it_encloses() {
     gesture(
         &mut tools,
         ToolKind::Select(Gather::Lasso),
-        edited.drawing(),
+        edited.get(),
         &path(&around),
     );
     assert_eq!(picked(&tools), 2);
@@ -260,7 +260,7 @@ fn a_lasso_picks_the_marks_it_encloses() {
     gesture(
         &mut tools,
         ToolKind::Select(Gather::Lasso),
-        edited.drawing(),
+        edited.get(),
         &path(&empty),
     );
     assert_eq!(picked(&tools), 0);
@@ -273,12 +273,12 @@ fn a_tap_picks_the_mark_under_it() {
     gesture(
         &mut tools,
         ToolKind::Select(Gather::Lasso),
-        edited.drawing(),
+        edited.get(),
         &path(&[(110.0, 0.0), (111.0, 1.0)]),
     );
     match &tools.using {
         Using::Selecting(Selecting::Holding { picked, .. }) => {
-            let marks = edited.drawing().marks(LayerIndex(0)).unwrap();
+            let marks = edited.get().marks(LayerIndex(0)).unwrap();
             let (top, _) = marks.iter().last().unwrap();
             assert_eq!(picked.ids(), [top]);
         }
@@ -301,7 +301,7 @@ fn moving_a_selection_is_one_step_that_undoes_whole() {
     gesture(
         &mut tools,
         ToolKind::Select(Gather::Lasso),
-        edited.drawing(),
+        edited.get(),
         &path(&around),
     );
     commit(
@@ -333,7 +333,7 @@ fn the_handles_rotate_and_scale_the_selection() {
     gesture(
         &mut tools,
         ToolKind::Select(Gather::Lasso),
-        edited.drawing(),
+        edited.get(),
         &tap,
     );
     let box_of = |tools: &Hand| match &tools.using {
@@ -379,7 +379,7 @@ fn the_handles_rotate_and_scale_the_selection() {
         (height(turned) - width(scaled)).abs() < 1.0,
         "a quarter turn stands the stroke up: {turned:?}"
     );
-    assert_eq!(edited.drawing().marks(LayerIndex(0)).unwrap().len(), 1);
+    assert_eq!(edited.get().marks(LayerIndex(0)).unwrap().len(), 1);
 }
 
 #[test]
@@ -389,12 +389,12 @@ fn deleting_removes_the_picked_marks() {
     gesture(
         &mut tools,
         ToolKind::Select(Gather::Lasso),
-        edited.drawing(),
+        edited.get(),
         &path(&[(10.0, 0.0), (10.5, 0.0)]),
     );
     let change = tools.using.delete().unwrap();
-    edited.commit(change.into()).unwrap();
-    assert_eq!(edited.drawing().marks(LayerIndex(0)).unwrap().len(), 1);
+    edited.try_step(|board| board.apply(change.into())).unwrap();
+    assert_eq!(edited.get().marks(LayerIndex(0)).unwrap().len(), 1);
     assert!(tools.using.delete().is_none(), "nothing is left picked");
 }
 
@@ -408,9 +408,9 @@ fn a_shape_is_dragged_out_and_a_tap_draws_none() {
         target: LayerIndex(0),
         sample: at,
     };
-    tools.input(rectangle, down, edited.drawing(), reach());
+    tools.input(rectangle, down, edited.get(), reach());
     assert!(matches!(
-        tools.input(rectangle, PenInput::Up(at), edited.drawing(), reach()),
+        tools.input(rectangle, PenInput::Up(at), edited.get(), reach()),
         Outcome::Drawn
     ));
     commit(
@@ -419,7 +419,7 @@ fn a_shape_is_dragged_out_and_a_tap_draws_none() {
         rectangle,
         &[(0.0, 0.0), (60.0, 40.0)],
     );
-    let marks = edited.drawing().marks(LayerIndex(0)).unwrap();
+    let marks = edited.get().marks(LayerIndex(0)).unwrap();
     let (_, mark) = marks.iter().next().unwrap();
     assert!(
         mark.touches(Point::new(60.0, 40.0), 0.1),
@@ -440,21 +440,21 @@ fn a_box_picks_the_marks_wholly_inside_it() {
     gesture(
         &mut tools,
         select,
-        edited.drawing(),
+        edited.get(),
         &path(&[(-10.0, -10.0), (30.0, 10.0)]),
     );
     assert_eq!(picked(&tools), 1);
     gesture(
         &mut tools,
         select,
-        edited.drawing(),
+        edited.get(),
         &path(&[(-10.0, -10.0), (110.0, 10.0)]),
     );
     assert_eq!(picked(&tools), 1, "the second stroke is only partly inside");
     gesture(
         &mut tools,
         select,
-        edited.drawing(),
+        edited.get(),
         &path(&[(130.0, 10.0), (-10.0, -10.0)]),
     );
     assert_eq!(picked(&tools), 2, "a box drawn backwards picks the same");
@@ -474,13 +474,13 @@ fn turned_image() -> Edited<Board> {
         ink: ink::doc::Ink::Image(std::sync::Arc::new(ink)),
     };
     edited
-        .commit(ink::doc::MarkChange::Add(LayerIndex(0), mark).into())
+        .try_step(|board| board.apply(ink::doc::MarkChange::Add(LayerIndex(0), mark).into()))
         .unwrap();
     edited
 }
 
 fn placement(edited: &Edited<Board>) -> [f32; 6] {
-    let marks = edited.drawing().marks(LayerIndex(0)).unwrap();
+    let marks = edited.get().marks(LayerIndex(0)).unwrap();
     let (_, mark) = marks.iter().next().unwrap();
     mark.placement.forward().coefficients
 }
@@ -498,7 +498,7 @@ fn a_turned_mark_is_handled_on_its_own_corners_and_keeps_its_shape() {
     gesture(
         &mut tools,
         ToolKind::Select(Gather::Box),
-        edited.drawing(),
+        edited.get(),
         &tap,
     );
     let frame = match &tools.using {
@@ -532,7 +532,7 @@ fn a_side_handle_stretches_one_way_in_the_marks_own_frame() {
     gesture(
         &mut tools,
         ToolKind::Select(Gather::Box),
-        edited.drawing(),
+        edited.get(),
         &tap,
     );
     // The right side's middle, (100, 25) in its own space, is at (175, 300); pulled to where
@@ -556,10 +556,10 @@ fn a_tap_on_a_held_handle_changes_nothing() {
     let edited = turned_image();
     let select = ToolKind::Select(Gather::Box);
     let tap = path(&[(175.0, 250.0), (175.5, 250.0)]);
-    gesture(&mut tools, select, edited.drawing(), &tap);
+    gesture(&mut tools, select, edited.get(), &tap);
     let on_corner = path(&[(150.0, 300.0), (150.5, 300.0)]);
     assert!(matches!(
-        gesture(&mut tools, select, edited.drawing(), &on_corner),
+        gesture(&mut tools, select, edited.get(), &on_corner),
         Outcome::Ignored
     ));
     assert_eq!(picked(&tools), 1, "still held");

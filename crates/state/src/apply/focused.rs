@@ -14,13 +14,14 @@ use crate::State;
 use crate::book::BookTab;
 use crate::draft::Draft;
 use crate::drawing::{InkTabs, PdfMode, PdfTab};
+use crate::file::Opened;
 use crate::git::diffview::{self, Right};
 use crate::json_canvas::{Doing, JsonCanvasTab};
 use crate::reading::Reading;
 use crate::text::buffer::{Buffer, BufferId, HistoryStep, TextDoc, Uncommitted};
 use crate::view::layout::Layout;
 use crate::view::layout::TabPane;
-use crate::view::tab::{Opened, Tab, TextTabs};
+use crate::view::tab::{Tab, TextTabs};
 use crate::view::text_view::{Edited, Editing};
 
 /// Sorted, deduplicated lines touched by any range.

@@ -332,8 +332,8 @@ pub fn apply(state: &mut State, command: Command, out: &mut Vec<Effect>) {
         Command::Window(command) => panes::window(state, command, out),
         Command::CycleBuffer(cycle) => panes::cycle_tab(state, cycle),
         Command::Tab(command) => panes::tab(state, command),
-        Command::Tree(command) => panes::tree(state, command, out),
-        Command::Picker(command) => panes::picker(state, command, out),
+        Command::Tree(command) => crate::sidebar::tree::command(state, command, out),
+        Command::Picker(command) => crate::input::picker::command(state, command, out),
 
         Command::GotoHunk(target) => navigate::goto_hunk(state, target, out),
         Command::Hunk(op) => stage::hunk_op(state, op, out),

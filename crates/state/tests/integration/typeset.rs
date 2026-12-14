@@ -6,9 +6,11 @@ use model::notice::Notice;
 use model::typeset::{Origin, PageHash, SourceFile};
 use model::units::Px;
 use state::render::document;
+use state::render::figures::{self, Render, SPARE};
 use state::render::markdown::Figure;
+use state::render::pages::Outcome;
 use state::render::pages::{self, Locating};
-use state::render::typeset::{self, Outcome, PageSvg, Render, SPARE, Typst};
+use state::render::typst::{PageSvg, Typst};
 use state::view::layout::{TabLayout, TabPane};
 
 use state::view::layout::PaneId;
@@ -51,7 +53,7 @@ fn figures(h: &Harness) -> Vec<(String, Figure)> {
     let doc = &h.state.buffers[h.view().buffer()].doc;
     let parsed = document::markdown(&h.state.documents, h.view().buffer(), doc).expect("parsed");
     let mut found = Vec::new();
-    typeset::each_figure(&parsed.blocks, |figure, source| {
+    figures::each_figure(&parsed.blocks, |figure, source| {
         found.push((source.to_owned(), figure))
     });
     found
@@ -168,7 +170,7 @@ fn typst_preview_recompiles_drops_stale_results_and_keeps_pages_on_errors() {
     let compiled = preview_state.pages.as_ref().expect("compiled");
     assert_eq!(compiled.pages.len(), 2);
     assert_eq!(compiled.version, version);
-    assert_eq!(preview_state.outcome, Outcome::Compiled);
+    assert_eq!(preview_state.outcome, Outcome::Done);
 
     h.keys("Go= Three<esc>");
     let (version, preview_state) = typst(&h);
@@ -195,7 +197,7 @@ fn typst_preview_recompiles_drops_stale_results_and_keeps_pages_on_errors() {
     h.keys("Go#foo(<esc>");
     let (current, preview_state) = typst(&h);
     let errors = match &preview_state.outcome {
-        Outcome::Failed(errors) => errors.clone(),
+        Outcome::Failed(errors) => errors.all().to_vec(),
         other => panic!("expected errors, got {other:?}"),
     };
     assert_eq!(preview_state.pages.as_ref().unwrap().pages.len(), 2);
@@ -229,7 +231,7 @@ fn typst_preview_recompiles_drops_stale_results_and_keeps_pages_on_errors() {
     // Fixing it clears the errors.
     h.keys("uzr");
     let (version, preview_state) = typst(&h);
-    assert_eq!(preview_state.outcome, Outcome::Compiled);
+    assert_eq!(preview_state.outcome, Outcome::Done);
     assert_eq!(preview_state.pages.as_ref().unwrap().version, version);
 }
 

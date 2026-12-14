@@ -23,11 +23,11 @@ use model::units::Rung;
 use siphasher::sip128::{Hasher128, SipHasher13};
 use std::hash::Hasher as _;
 
-pub mod revise;
-
 pub const TILE: u16 = 512;
 pub const FINEST: Level = Level(40);
 pub const OUTLINE_ENTRIES: usize = 100_000;
+// The catalog key under which edt keeps the drawing a PDF was marked up with.
+pub const BLOB: &[u8] = b"EdtInk";
 
 pub struct Document {
     pdf: Pdf, // private: parsed from `bytes`
@@ -482,8 +482,12 @@ impl Document {
     pub fn blob(&self) -> Option<Vec<u8>> {
         let xref = self.pdf.xref();
         let catalog = xref.get::<Dict<'_>>(xref.root_id())?;
-        let stream = catalog.get::<hayro::hayro_syntax::object::Stream<'_>>(revise::BLOB)?;
+        let stream = catalog.get::<hayro::hayro_syntax::object::Stream<'_>>(BLOB)?;
         stream.decoded().ok().map(|decoded| decoded.into_owned())
+    }
+
+    pub fn parsed(&self) -> &Pdf {
+        &self.pdf
     }
 
     pub fn about(&self) -> About {

@@ -13,7 +13,7 @@ use crate::State;
 use crate::drawing::command::{add, commit};
 use crate::drawing::{Doing, InkFile, InkTabs};
 use crate::text::buffer::TextDoc;
-use crate::view::tab::{Opened, Tab};
+use crate::view::tab::Tab;
 
 pub struct Open<T> {
     pub target: T,
@@ -171,36 +171,6 @@ pub fn settle<D: Drawing>(
             Writing::Replacing(mark)
         }
     };
-    Ok(())
-}
-
-pub fn settle_on(state: &mut State, which: impl Fn(Opened) -> bool) -> Result<(), Notice> {
-    let State {
-        layout,
-        pageds,
-        boards,
-        fonts,
-        ..
-    } = state;
-    for item in (layout.panes_mut()).flat_map(|(_, pane)| pane.items_mut().iter_mut()) {
-        match &mut item.tab {
-            Tab::Ink(InkTabs::Paged(tab)) if which(Opened::Paged(tab.file())) => {
-                let file = tab.file();
-                match &mut tab.hand.doing {
-                    Doing::Typing(open) => settle(open, &mut pageds[file], fonts)?,
-                    Doing::Ink { .. } => {}
-                }
-            }
-            Tab::Ink(InkTabs::Board(tab)) if which(Opened::Board(tab.file())) => {
-                let file = tab.file();
-                match &mut tab.hand.doing {
-                    Doing::Typing(open) => settle(open, &mut boards[file], fonts)?,
-                    Doing::Ink { .. } => {}
-                }
-            }
-            Tab::Ink(_) | Tab::Text(_) | Tab::Image(_) | Tab::Book(_) | Tab::JsonCanvas(_) => {}
-        }
-    }
     Ok(())
 }
 

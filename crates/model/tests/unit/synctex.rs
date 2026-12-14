@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use model::latex::synctex::{BP_PER_PT, Fit, SP_PER_PT, SourceLine, parse};
+use model::geom::Point;
+use model::latex::synctex::{BP_PER_PT, Fit, SP_PER_PT, SyncTex, parse};
+use model::sheet::PageIndex;
+use model::typeset::{Jump, LineColumn, SourceFile};
 
 const PT: f32 = SP_PER_PT;
 
@@ -22,45 +25,66 @@ fn bp(pt: f32) -> f32 {
     pt * BP_PER_PT
 }
 
+fn synctex() -> SyncTex {
+    parse(&sample(), |path| SourceFile::Project(path.to_owned()))
+}
+
+fn line_of(jump: Jump) -> (PathBuf, usize) {
+    match jump {
+        Jump::Source {
+            file: SourceFile::Project(file),
+            at: LineColumn { line, .. },
+        } => (file, line),
+        other => panic!("{other:?} is not a project line"),
+    }
+}
+
 #[test]
 fn a_page_point_leads_to_the_source_line_under_it() {
-    let synctex = parse(&sample());
+    let synctex = synctex();
     assert_eq!(synctex.pages.len(), 2);
-    let at = |page, x: f32, y: f32| synctex.source(page, bp(x), bp(y));
+    let at = |page, x: f32, y: f32| {
+        (synctex.source(PageIndex(page), Point::new(bp(x), bp(y)))).map(line_of)
+    };
+    assert_eq!(at(0, 80.0, 99.0), Some((PathBuf::from("/p/main.tex"), 3)));
     assert_eq!(
-        at(0, 80.0, 99.0),
-        Some(SourceLine {
-            file: PathBuf::from("/p/main.tex"),
-            line: 4
-        })
-    );
-    assert_eq!(
-        at(0, 250.0, 99.0).map(|source| source.line),
-        Some(5),
+        at(0, 250.0, 99.0).map(|(_, line)| line),
+        Some(4),
         "the nearest word to the left on the same line"
     );
     assert_eq!(
-        at(0, 80.0, 113.0).map(|source| source.file),
+        at(0, 80.0, 113.0).map(|(file, _)| file),
         Some(PathBuf::from("/p/chapter.tex"))
     );
-    assert_eq!(at(1, 80.0, 99.0).map(|source| source.line), Some(20));
+    assert_eq!(at(1, 80.0, 99.0).map(|(_, line)| line), Some(19));
 }
 
 #[test]
 fn a_source_line_leads_to_its_place_on_the_pages() {
-    let synctex = parse(&sample());
-    let place = synctex.place(Path::new("/p/main.tex"), 20).unwrap();
-    assert_eq!((place.page, place.fit), (1, Fit::Exact));
-    assert!((place.y - bp(100.0)).abs() < 0.01);
-    let near = synctex.place(Path::new("/p/main.tex"), 19).unwrap();
+    let synctex = synctex();
+    let place = synctex.place(Path::new("/p/main.tex"), 19).unwrap();
+    assert_eq!((place.at.page, place.fit), (PageIndex(1), Fit::Exact));
+    assert!((place.at.at.y - bp(100.0)).abs() < 0.01);
+    let near = synctex.place(Path::new("/p/main.tex"), 18).unwrap();
     assert_eq!(
-        (near.page, near.fit),
-        (1, Fit::Nearest),
+        (near.at.page, near.fit),
+        (PageIndex(1), Fit::Nearest),
         "a line without records goes to the nearest line after it"
     );
     assert_eq!(
-        synctex.place(Path::new("/p/chapter.tex"), 9).unwrap().page,
-        0
+        synctex
+            .place(Path::new("/p/chapter.tex"), 8)
+            .unwrap()
+            .at
+            .page,
+        PageIndex(0)
     );
-    assert!(synctex.place(Path::new("/p/other.tex"), 1).is_none());
+    assert!(synctex.place(Path::new("/p/other.tex"), 0).is_none());
+}
+
+#[test]
+fn a_line_before_anything_drawn_goes_to_where_drawing_starts() {
+    let synctex = synctex();
+    let place = synctex.place(Path::new("/p/main.tex"), 0).unwrap();
+    assert_eq!((place.at.page, place.fit), (PageIndex(0), Fit::Nearest));
 }

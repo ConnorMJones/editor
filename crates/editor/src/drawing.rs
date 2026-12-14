@@ -27,12 +27,12 @@ use slotmap::Key as _;
 use state::drawing::frame::{self, InkFrame, Paper, REACH};
 use state::drawing::pen::{self, PenPhase, PenSample, Stylus};
 use state::drawing::typing::Writing;
-use state::drawing::{Doing, Hand, InkTabs, PdfMode};
+use state::drawing::{Doing, Hand, InkTabs};
 use state::view::layout::PaneId;
 use state::view::tab::Tab;
 
 use crate::fonts::hsla;
-use crate::page_tiles::{Content, PageOnScreen, TileShown, prefetch, tiles_for};
+use crate::page_tiles::{Content, PageOnScreen, TileShown, shown_pages};
 use crate::pane_space;
 use crate::pictures::{Drawn, decoded, paint_picture};
 use crate::workspace::Workspace;
@@ -94,7 +94,7 @@ impl Element for DrawingElement {
     ) -> Pictured {
         let pane = self.pane;
         let workspace = self.workspace.read(cx);
-        (workspace.areas.drawings.borrow_mut()).insert(pane, bounds);
+        (workspace.areas.surfaces.borrow_mut()).insert(pane, bounds);
         let Some(viewport) = pane_space::viewport(bounds) else {
             return Pictured::default();
         };
@@ -103,7 +103,7 @@ impl Element for DrawingElement {
         let Wants { last, marks, pages } =
             match state.layout.panes().get(pane).and_then(|p| p.active()) {
                 Some(Tab::Ink(InkTabs::Paged(tab))) => {
-                    let paged = state.pageds[tab.file()].edited.drawing();
+                    let paged = state.pageds[tab.file()].edited.get();
                     let frame = frame::paged(paged, &tab.view, viewport);
                     Wants {
                         last: tab.hand.last,
@@ -112,7 +112,7 @@ impl Element for DrawingElement {
                     }
                 }
                 Some(Tab::Ink(InkTabs::Pdf(tab))) => {
-                    let paged = state.pdfs[tab.file()].ink.edited.drawing();
+                    let paged = state.pdfs[tab.file()].ink.edited.get();
                     let frame = frame::paged(paged, &tab.view, viewport);
                     Wants {
                         last: tab.hand.last,
@@ -121,7 +121,7 @@ impl Element for DrawingElement {
                     }
                 }
                 Some(Tab::Ink(InkTabs::Board(tab))) => {
-                    let board = state.boards[tab.file()].edited.drawing();
+                    let board = state.boards[tab.file()].edited.get();
                     let frame = frame::board(board, &tab.view, viewport);
                     Wants {
                         last: tab.hand.last,
@@ -140,22 +140,15 @@ impl Element for DrawingElement {
             point(px(view.min().x), px(view.min().y)),
             point(px(view.max().x), px(view.max().y)),
         );
-        let neighbours = (pages.first().zip(pages.last()))
-            .map(|(first, last)| (first.document.clone(), first.page, last.page));
-        let shown_pages = (pages.iter())
-            .map(|shown| PageShown {
+        let document = pages.first().map(|page| page.document.clone());
+        let around = |_: usize| Some((document.clone()?, Content::Document));
+        let tiles = shown_pages(&page_tiles, &weak, &pages, view_bounds, around, window, cx);
+        let shown_pages = (pages.iter().zip(tiles))
+            .map(|(shown, tiles)| PageShown {
                 page: shown.page as u32,
-                tiles: tiles_for(&page_tiles, &weak, shown, view_bounds, window, cx),
+                tiles,
             })
             .collect();
-        match neighbours {
-            Some((document, first, last)) => {
-                for page in [first.checked_sub(1), Some(last + 1)].into_iter().flatten() {
-                    prefetch(&page_tiles, &weak, &document, Content::Document, page, cx);
-                }
-            }
-            None => {}
-        }
         Pictured {
             marks: (marks.into_iter())
                 .filter_map(|Wanted { id, picture, size }| {
@@ -197,50 +190,26 @@ impl Element for DrawingElement {
             };
             match state.layout.panes().get(self.pane).and_then(|p| p.active()) {
                 Some(Tab::Ink(InkTabs::Paged(tab))) => {
-                    let paged = state.pageds[tab.file()].edited.drawing();
+                    let paged = state.pageds[tab.file()].edited.get();
                     let frame = frame::paged(paged, &tab.view, viewport);
                     paint_ink::<Paged>(&frame, &tab.hand, paged, &screen, pictured, window)
                 }
                 Some(Tab::Ink(InkTabs::Pdf(tab))) => {
                     let file = &state.pdfs[tab.file()];
-                    let paged = file.ink.edited.drawing();
+                    let paged = file.ink.edited.get();
                     let frame = frame::paged(paged, &tab.view, viewport);
                     paint_ink::<Paged>(&frame, &tab.hand, paged, &screen, pictured, window);
-                    let marked = match &tab.mode {
-                        PdfMode::Read(reading) => crate::reading::marks(
-                            &workspace.theme.reader,
-                            &file.notes,
-                            &tab.found,
-                            reading,
-                            file.document(),
-                        ),
-                        PdfMode::Markup => crate::reading::Marks::new(),
-                    };
-                    for (span, color) in marked {
-                        for part in span.parts() {
-                            let (Some(text), Some(shown)) =
-                                (file.document().text(part.0), frame.on(PageIndex(part.0)))
-                            else {
-                                continue;
-                            };
-                            let Some(chars) = span.chars_in(part, &**text) else {
-                                continue;
-                            };
-                            let to_screen = shown.to_pane.then(&screen.to_screen);
-                            let mut path = PathBuilder::fill();
-                            for char in text.chars.get(chars).unwrap_or_default() {
-                                trace(&mut path, char.quad.map(|corner| to_screen.apply(corner)));
-                                path.close();
-                            }
-                            match path.build() {
-                                Ok(path) => window.paint_path(path, color),
-                                Err(error) => tracing::warn!(%error, "marked text"),
-                            }
-                        }
-                    }
+                    crate::reading::paint_pdf_marks(
+                        workspace,
+                        file,
+                        tab,
+                        &frame,
+                        &screen.to_screen,
+                        window,
+                    );
                 }
                 Some(Tab::Ink(InkTabs::Board(tab))) => {
-                    let board = state.boards[tab.file()].edited.drawing();
+                    let board = state.boards[tab.file()].edited.get();
                     let frame = frame::board(board, &tab.view, viewport);
                     paint_ink::<Board>(&frame, &tab.hand, board, &screen, pictured, window)
                 }
@@ -770,7 +739,7 @@ pub fn paint_mesh(
     );
 }
 
-fn trace<S>(path: &mut PathBuilder, points: impl IntoIterator<Item = Point<S>>) {
+pub fn trace<S>(path: &mut PathBuilder, points: impl IntoIterator<Item = Point<S>>) {
     for (index, at) in points.into_iter().enumerate() {
         match index {
             0 => path.move_to(point(px(at.x), px(at.y))),
@@ -796,18 +765,6 @@ pub fn now() -> Duration {
     START.get_or_init(Instant::now).elapsed()
 }
 
-pub fn on_pane(
-    workspace: &Workspace,
-    pane: PaneId,
-    position: gpui::Point<Pixels>,
-) -> Option<(Point<Pane>, Viewport)> {
-    let bounds = *workspace.areas.drawings.borrow().get(pane)?;
-    Some((
-        pane_space::pane_point(bounds, position),
-        pane_space::viewport(bounds)?,
-    ))
-}
-
 pub fn sample(
     workspace: &Workspace,
     pane: PaneId,
@@ -816,7 +773,7 @@ pub fn sample(
     pressure: Option<f32>,
     tilt: Option<gpui::Point<f32>>,
 ) -> Option<PenSample> {
-    let (at, viewport) = on_pane(workspace, pane, position)?;
+    let (at, viewport) = pane_space::on_pane(workspace, pane, position)?;
     Some(PenSample {
         at,
         viewport,
@@ -844,7 +801,7 @@ pub fn wheel(
     event: &ScrollWheelEvent,
     cx: &mut gpui::Context<Workspace>,
 ) {
-    let Some((at, viewport)) = on_pane(workspace, pane, event.position) else {
+    let Some((at, viewport)) = pane_space::on_pane(workspace, pane, event.position) else {
         return;
     };
     let wheel = crate::sheet::wheel_of(event, at, workspace.fonts.cell.height);

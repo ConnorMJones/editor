@@ -49,7 +49,7 @@ fn sample(at: Point<Pane>, ms: u64) -> PenSample {
 fn on_pane(h: &Harness, (x, y): (f32, f32)) -> Point<Pane> {
     match h.state.layout.focused().active() {
         Some(Tab::Ink(InkTabs::Paged(tab))) => {
-            let stack = h.state.pageds[tab.file()].edited.drawing().stack();
+            let stack = h.state.pageds[tab.file()].edited.get().stack();
             tab.view
                 .frame(stack, viewport())
                 .to_pane
@@ -98,15 +98,15 @@ pub fn line(from: (f32, f32), to: (f32, f32)) -> Vec<(f32, f32)> {
 fn marks(h: &Harness) -> usize {
     match h.state.layout.focused().active() {
         Some(Tab::Ink(InkTabs::Paged(tab))) => {
-            let drawing = h.state.pageds[tab.file()].edited.drawing();
+            let drawing = h.state.pageds[tab.file()].edited.get();
             drawing.marks(FIRST).unwrap().len()
         }
         Some(Tab::Ink(InkTabs::Board(tab))) => {
-            let drawing = h.state.boards[tab.file()].edited.drawing();
+            let drawing = h.state.boards[tab.file()].edited.get();
             drawing.marks(LayerIndex(0)).unwrap().len()
         }
         Some(Tab::Ink(InkTabs::Pdf(tab))) => {
-            let drawing = h.state.pdfs[tab.file()].ink.edited.drawing();
+            let drawing = h.state.pdfs[tab.file()].ink.edited.get();
             drawing.marks(FIRST).unwrap().len()
         }
         Some(Tab::Text(_) | Tab::Image(_) | Tab::Book(_) | Tab::JsonCanvas(_)) | None => {
@@ -199,7 +199,7 @@ fn a_hidden_layer_refuses_strokes_and_a_new_layer_takes_them() {
     match h.state.layout.focused().active() {
         Some(Tab::Ink(InkTabs::Paged(tab))) => {
             assert_eq!(tab.hand.layer, LayerIndex(1));
-            let drawing = h.state.pageds[tab.file()].edited.drawing();
+            let drawing = h.state.pageds[tab.file()].edited.get();
             let second = PageLayer {
                 page: PageIndex(0),
                 layer: LayerIndex(1),
@@ -271,7 +271,7 @@ fn view(h: &Harness) -> model::sheet::SheetView {
 fn pages(h: &Harness) -> usize {
     match h.state.layout.focused().active() {
         Some(Tab::Ink(InkTabs::Paged(tab))) => {
-            (h.state.pageds[tab.file()].edited.drawing().stack().sizes()).len()
+            (h.state.pageds[tab.file()].edited.get().stack().sizes()).len()
         }
         Some(_) | None => panic!("a paged drawing is focused"),
     }
@@ -399,7 +399,7 @@ fn a_split_shows_the_same_drawing() {
 fn board_bounds(h: &Harness) -> Vec<ink::geom::Rect<ink::geom::Surface>> {
     match h.state.layout.focused().active() {
         Some(Tab::Ink(InkTabs::Board(tab))) => {
-            let drawing = h.state.boards[tab.file()].edited.drawing();
+            let drawing = h.state.boards[tab.file()].edited.get();
             (drawing.marks(LayerIndex(0)).unwrap().iter())
                 .map(|(_, mark)| mark.bounds())
                 .collect()
@@ -542,7 +542,7 @@ fn a_box_selects_what_it_holds_and_moves_it() {
 fn texts(h: &Harness) -> Vec<String> {
     match h.state.layout.focused().active() {
         Some(Tab::Ink(InkTabs::Paged(tab))) => {
-            let drawing = h.state.pageds[tab.file()].edited.drawing();
+            let drawing = h.state.pageds[tab.file()].edited.get();
             (drawing.marks(FIRST).unwrap().iter())
                 .filter_map(|(_, mark)| match &mark.ink {
                     ink::doc::Ink::Text(text) => Some(text.text.to_string()),
@@ -556,7 +556,7 @@ fn texts(h: &Harness) -> Vec<String> {
     }
 }
 
-fn typing(h: &Harness) -> bool {
+pub fn typing(h: &Harness) -> bool {
     match h.state.layout.focused().active() {
         Some(Tab::Ink(ink)) => ink.typed().is_some(),
         Some(_) | None => false,
@@ -564,7 +564,7 @@ fn typing(h: &Harness) -> bool {
 }
 
 /// A tap with the pen's tip at sheet point `at`.
-fn tap(h: &mut Harness, at: (f32, f32)) {
+pub fn tap(h: &mut Harness, at: (f32, f32)) {
     draw(h, Stylus::Tip, &[at, at]);
 }
 
@@ -640,7 +640,7 @@ fn a_drag_with_the_text_tool_wraps_text_at_its_width() {
     h.keys("several words that wrap<esc><esc>");
     match h.state.layout.focused().active() {
         Some(Tab::Ink(InkTabs::Paged(tab))) => {
-            let drawing = h.state.pageds[tab.file()].edited.drawing();
+            let drawing = h.state.pageds[tab.file()].edited.get();
             let (_, mark) = drawing.marks(FIRST).unwrap().iter().next().unwrap();
             let ink::doc::Ink::Text(text) = &mark.ink else {
                 panic!("a text mark");
@@ -701,7 +701,7 @@ fn keys_go_to_the_text_until_esc_or_a_press_elsewhere_keeps_it() {
 fn images(h: &Harness) -> Vec<(Vec<u8>, ink::geom::Rect<ink::geom::Surface>)> {
     match h.state.layout.focused().active() {
         Some(Tab::Ink(InkTabs::Paged(tab))) => {
-            let drawing = h.state.pageds[tab.file()].edited.drawing();
+            let drawing = h.state.pageds[tab.file()].edited.get();
             (drawing.marks(FIRST).unwrap().iter())
                 .filter_map(|(_, mark)| match &mark.ink {
                     ink::doc::Ink::Image(image) => Some((image.encoded.to_vec(), mark.bounds())),
@@ -929,7 +929,7 @@ fn dragging_a_side_of_picked_text_wraps_it_there() {
 fn picked_wrap(h: &Harness) -> ink::text::Wrap {
     match h.state.layout.focused().active() {
         Some(Tab::Ink(InkTabs::Paged(tab))) => {
-            let drawing = h.state.pageds[tab.file()].edited.drawing();
+            let drawing = h.state.pageds[tab.file()].edited.get();
             let (_, mark) = drawing.marks(FIRST).unwrap().iter().next().unwrap();
             match &mark.ink {
                 ink::doc::Ink::Text(text) => text.wrap,

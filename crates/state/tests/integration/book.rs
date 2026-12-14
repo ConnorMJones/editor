@@ -10,8 +10,8 @@ use state::project::session;
 use state::reading::{Found, Notes, Press, Reading, Taps};
 use state::render::book::{Align, BookTarget, InChapter};
 use state::render::document::{DocumentMotion, Placed, TopItem};
+use state::render::figures::Probe;
 use state::render::flow::{Block, BlockKind, Emphasis, ImagePlace, Inline, LocalImage};
-use state::render::typeset::Probe;
 use state::view::tab::Tab;
 
 use crate::harness::Harness;

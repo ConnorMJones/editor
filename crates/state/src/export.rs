@@ -13,7 +13,7 @@ use model::notice::Notice;
 
 use crate::drawing::{Doing, InkTabs};
 use crate::job::Job;
-use crate::render::typeset;
+use crate::render::typst;
 use crate::view::tab::Tab;
 use crate::{Effect, State};
 
@@ -26,28 +26,28 @@ pub enum ExportFailed {
 pub fn export(state: &mut State, to: ExportAs, out: &mut Vec<Effect>) {
     let fonts = state.fonts.clone();
     let job = match (state.layout.focused().active(), to) {
-        (Some(Tab::Text(_)), ExportAs::Pdf) => return typeset::export_pdf(state, out),
+        (Some(Tab::Text(_)), ExportAs::Pdf) => return typst::export_pdf(state, out),
         (Some(Tab::Ink(InkTabs::Paged(tab))), ExportAs::Pdf) => {
             let file = &state.pageds[tab.file()];
             Ok(Job::ExportDrawing {
-                export: Export::Pages(file.edited.drawing().clone()),
+                export: Export::Pages(file.edited.get().clone()),
                 fonts,
-                path: file.path.with_extension(to.extension()),
+                path: file.file.path.with_extension(to.extension()),
             })
         }
         (Some(Tab::Ink(InkTabs::Paged(tab))), ExportAs::Svg | ExportAs::Png) => {
             let file = &state.pageds[tab.file()];
             let page = tab.view.centre.page;
-            let mut name = OsString::from(file.path.file_stem().unwrap_or_default());
+            let mut name = OsString::from(file.file.path.file_stem().unwrap_or_default());
             name.push(format!("-{}.{}", page.0 + 1, to.extension()));
             Ok(Job::ExportDrawing {
                 export: Export::Page {
-                    paged: file.edited.drawing().clone(),
+                    paged: file.edited.get().clone(),
                     page,
                     to,
                 },
                 fonts,
-                path: file.path.with_file_name(name),
+                path: file.file.path.with_file_name(name),
             })
         }
         (Some(Tab::Ink(InkTabs::Board(tab))), to) => {
@@ -64,22 +64,22 @@ pub fn export(state: &mut State, to: ExportAs, out: &mut Vec<Effect>) {
             };
             Ok(Job::ExportDrawing {
                 export: Export::Region {
-                    board: file.edited.drawing().clone(),
+                    board: file.edited.get().clone(),
                     region,
                     to,
                 },
                 fonts,
-                path: file.path.with_extension(to.extension()),
+                path: file.file.path.with_extension(to.extension()),
             })
         }
         (Some(Tab::Ink(InkTabs::Pdf(tab))), ExportAs::Pdf) => {
             let file = &state.pdfs[tab.file()].ink;
-            let mut name = OsString::from(file.path.file_stem().unwrap_or_default());
+            let mut name = OsString::from(file.file.path.file_stem().unwrap_or_default());
             name.push("-marked.pdf");
             Ok(Job::ExportDrawing {
-                export: Export::Pages(file.edited.drawing().clone()),
+                export: Export::Pages(file.edited.get().clone()),
                 fonts,
-                path: file.path.with_file_name(name),
+                path: file.file.path.with_file_name(name),
             })
         }
         (Some(Tab::Ink(InkTabs::Pdf(_))), ExportAs::Svg | ExportAs::Png)

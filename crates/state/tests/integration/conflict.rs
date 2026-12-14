@@ -189,7 +189,7 @@ fn every_resolution_is_one_undoable_edit() {
         h.keys("3gg");
         h.keys(keys);
         assert_eq!(h.doc().text, expected, "{keys}");
-        assert!(h.doc().is_modified());
+        assert!(h.modified());
         h.keys("u");
         assert_eq!(h.doc().text, marked, "undo after {keys}");
         assert_eq!(conflicts(&h).len(), 1);

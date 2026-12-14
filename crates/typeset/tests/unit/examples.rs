@@ -112,9 +112,9 @@ fn typst_example_compiles_to_several_pages() {
         .typst_pages(&root, &main, &source, 0..usize::MAX)
         .result
         .unwrap_or_else(|error| panic!("{error}: {error:?}"));
-    assert!(pages.pages.len() > 1, "{} pages", pages.pages.len());
+    assert!(pages.hashes.len() > 1, "{} pages", pages.hashes.len());
     assert!(pages.warnings.is_empty(), "{:?}", pages.warnings);
-    assert_eq!(pages.drawn.len(), pages.pages.len());
+    assert_eq!(pages.drawn.len(), pages.hashes.len());
     for (_, svg) in &pages.drawn {
         assert_valid(svg);
     }

@@ -6,9 +6,11 @@ use gpui::{
 use model::command::Shown;
 use slotmap::Key as _;
 use state::apply::Force;
+use state::file::Opened;
+use state::view::drop::Dragged;
 use state::view::layout::{Pane, PaneId, Tabs};
-use state::view::panes::{self, Click, Dragged};
-use state::view::tab::{Opened, Tab};
+use state::view::panes::{self, Click};
+use state::view::tab::Tab;
 
 use crate::fonts::hsla;
 use crate::workspace::{DragPreview, DraggedEntry, DraggedTab, Workspace};

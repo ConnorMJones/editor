@@ -11,9 +11,11 @@ use helix_core::{RopeSlice, Selection, SmallVec, visual_offset_from_block};
 use model::theme::Background;
 use slotmap::SlotMap;
 
+use crate::file::Disk;
+use crate::file::DiskFile;
 use crate::git::diff::{Base, Bases, Diff, Hunk, Side, Stamp, Tracked};
 use crate::job::Job;
-use crate::text::buffer::{Buffer, BufferId, Disk, TextDoc};
+use crate::text::buffer::{Buffer, BufferId, TextDoc};
 use crate::view::display::{Indent, Shade, text_format};
 use crate::view::layout::TabPane;
 use crate::view::layout::{Layout, NotInLayout, Pane, PaneId};
@@ -94,7 +96,11 @@ pub fn right(buffer: &Buffer) -> Right {
     match buffer {
         Buffer {
             doc,
-            disk: Disk::New | Disk::Deleted,
+            file:
+                DiskFile {
+                    disk: Disk::New | Disk::Deleted,
+                    ..
+                },
             diff:
                 Diff {
                     bases:
@@ -580,7 +586,7 @@ pub fn refresh_pane(state: &mut State, pane: PaneId, out: &mut Vec<Effect>) {
                         buffer,
                         oid,
                         text: text.clone(),
-                        path: state.buffers[buffer].path.clone(),
+                        path: state.buffers[buffer].file.path.to_path_buf(),
                         languages: state.languages.clone(),
                     }));
                     Left::Parsing { oid }

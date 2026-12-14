@@ -4,6 +4,7 @@ pub mod config;
 pub mod fonts;
 pub mod geom;
 pub mod git;
+pub mod history;
 pub mod href;
 pub mod job;
 pub mod key;

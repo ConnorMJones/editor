@@ -9,13 +9,15 @@ use model::sheet::{Fit, Zoom};
 use state::State;
 use state::draft::{Draft, Edits};
 use state::drawing::{InkTabs, PdfMode, PdfTab};
+use state::file::Disk;
+use state::file::Opened;
 use state::git::conflict;
 use state::git::diff::{self, Bases, Removal, Side};
 use state::json_canvas::Doing;
 use state::reading::{Found, Reading, bookmark_in_view};
-use state::text::buffer::{Disk, Highlight};
+use state::text::buffer::Highlight;
 use state::view::layout::{Pane, PaneId};
-use state::view::tab::{Opened, Tab};
+use state::view::tab::Tab;
 
 use super::Workspace;
 use crate::fonts::hsla;
@@ -85,33 +87,33 @@ impl Workspace {
                 let (tip, layer, layers, disk, place) = match ink {
                     InkTabs::Paged(tab) => {
                         let file = &state.pageds[tab.file()];
-                        let pages = file.edited.drawing().stack().sizes().len();
+                        let pages = file.edited.get().stack().sizes().len();
                         let place = format!(
                             "page {}/{pages}  {}",
                             tab.view.centre.page.0 + 1,
                             scale(tab.view.fit, tab.view.zoom)
                         );
-                        let layers = file.edited.drawing().layers();
-                        (tab.hand.tip, tab.hand.layer, layers, file.disk, place)
+                        let layers = file.edited.get().layers();
+                        (tab.hand.tip, tab.hand.layer, layers, file.file.disk, place)
                     }
                     InkTabs::Pdf(tab) => {
                         let pdf = &state.pdfs[tab.file()];
                         let file = &pdf.ink;
-                        let pages = file.edited.drawing().stack().sizes().len();
+                        let pages = file.edited.get().stack().sizes().len();
                         let focus = tab.view.centre.page;
                         let place = format!(
                             "page {}/{pages}{marked}  {}",
                             focus.0 + 1,
                             scale(tab.view.fit, tab.view.zoom)
                         );
-                        let layers = file.edited.drawing().layers();
-                        (tab.hand.tip, tab.hand.layer, layers, file.disk, place)
+                        let layers = file.edited.get().layers();
+                        (tab.hand.tip, tab.hand.layer, layers, file.file.disk, place)
                     }
                     InkTabs::Board(tab) => {
                         let file = &state.boards[tab.file()];
-                        let layers = file.edited.drawing().layers();
+                        let layers = file.edited.get().layers();
                         let place = percent(tab.view.zoom);
-                        (tab.hand.tip, tab.hand.layer, layers, file.disk, place)
+                        (tab.hand.tip, tab.hand.layer, layers, file.file.disk, place)
                     }
                 };
                 let tool = match tip {
@@ -187,8 +189,9 @@ impl Workspace {
                 let view = shown.text();
                 let opened = Opened::Text(view.buffer());
                 let state::text::buffer::Buffer {
-                    doc, disk, diff, ..
+                    file, doc, diff, ..
                 } = &state.buffers[view.buffer()];
+                let disk = &file.disk;
                 let cursor = view.selection.primary().cursor(doc.text.slice(..));
                 let line = doc.text.char_to_line(cursor);
                 let column = cursor - doc.text.line_to_char(line);
@@ -257,7 +260,7 @@ impl Workspace {
                 Status {
                     label: Label::View,
                     file: name(state, opened),
-                    flags: disk_flag(file.disk).to_owned(),
+                    flags: disk_flag(file.file.disk).to_owned(),
                     parts: [
                         Part::plain(format!(
                             "{}×{}",
@@ -284,7 +287,7 @@ impl Workspace {
                         "{}{}{}",
                         modified_flag(state, opened),
                         draft,
-                        disk_flag(file.disk)
+                        disk_flag(file.file.disk)
                     ),
                     parts: [
                         Part::plain(format!("{} cards", file.canvas().nodes().len())),
@@ -308,7 +311,7 @@ impl Workspace {
                 Status {
                     label,
                     file: name(state, Opened::Book(tab.file())),
-                    flags: format!("{flags}{}", disk_flag(file.disk)),
+                    flags: format!("{flags}{}", disk_flag(file.file.disk)),
                     parts: [
                         Part::plain(file.title.clone()),
                         Part::plain(format!("{read}%{marked}")),

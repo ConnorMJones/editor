@@ -11,15 +11,15 @@ use model::job::Busy;
 use model::latex::{BadMain, Progress};
 use model::notice::Notice;
 use model::sheet::{Measure, PageIndex, SheetView, Spot, Stack, Viewport};
-use model::typeset::{Diagnostic, LineColumn, Origin, PagePoint, SourceFile, Warning};
-use model::units::Pt;
+use model::typeset::{Diagnostic, Jump, LineColumn, Origin, SourceFile, Warning};
 use slotmap::SecondaryMap;
 
+use crate::file::Target;
 use crate::project::Project;
-use crate::render::latex::{self, MainOf, TreeState};
-use crate::render::typeset::{self, Compiled, Outcome, PageSvg, Typst};
+use crate::render::latex::{MainOf, TreeState};
+use crate::render::typst::{self, Compiled, PageSvg, Typst};
 use crate::render::{Opening, Rendering, step};
-use crate::text::buffer::{BufferId, Position, Target};
+use crate::text::buffer::BufferId;
 use crate::view::layout::{Pane, PaneId};
 use crate::view::layout::{TabLayout, TabPane};
 use crate::view::panes::{self, Arrive};
@@ -54,6 +54,11 @@ pub struct PagesSeen {
     pub cursor: usize,
 }
 
+pub enum Follow<'a> {
+    Line(usize),
+    Cursor(&'a mut Option<PagesSeen>),
+}
+
 pub enum Status<'a> {
     Pages {
         errors: &'a [Diagnostic],
@@ -67,6 +72,17 @@ pub enum Status<'a> {
     Unusable(&'a BadMain),
     Installing(Progress),
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Pending,
+    Done,
+    // The last good pages stay shown.
+    Failed(Errors),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Errors(Vec<Diagnostic>); // private: never empty. A failure always has a first error to show.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drawn {
@@ -98,12 +114,23 @@ impl Rendering for PagesState {
 }
 
 impl PagesState {
+    // Pages beside the source follow its cursor once per line it moves to. A wait for a line comes first.
+    pub fn follow<'a>(
+        &self,
+        beside: BesideMut<'a, PagesSeen>,
+        cursor: usize,
+    ) -> Option<Follow<'a>> {
+        match (self.locating, beside) {
+            (Locating::Line(line), _) => Some(Follow::Line(line)),
+            (Locating::Settled, BesideMut::Source(Some(seen), _)) if seen.cursor == cursor => None,
+            (Locating::Settled, BesideMut::Source(seen, _)) => Some(Follow::Cursor(seen)),
+            (Locating::Settled, BesideMut::Alone) => None,
+        }
+    }
+
     /// Centres the view on `at`, which settles a wait for a line.
-    pub fn show(&mut self, at: PagePoint) {
-        self.view.centre = Spot {
-            page: PageIndex(at.page),
-            at: Point::new(at.x.0, at.y.0),
-        };
+    pub fn show(&mut self, at: Spot) {
+        self.view.centre = at;
         self.locating = Locating::Settled;
     }
 }
@@ -178,7 +205,7 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
     let wanted: SmallVec<[(BufferId, Range<usize>); 4]> = (shown.iter())
         .map(|&(_, buffer)| (buffer, drawn(buffer)))
         .collect();
-    typeset::request_pages(compiles, buffers, root.path(), &wanted, out);
+    typst::request_pages(compiles, buffers, root.path(), &wanted, out);
     for (buffer, typst) in compiles.iter_mut() {
         let (Busy::Idle, Some(compiled)) = (typst.compile, typst.pages.as_mut()) else {
             continue;
@@ -194,9 +221,9 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
             match (away(index), &page.svg) {
                 (Some(away), PageSvg::Absent) if away <= DRAWN_AROUND => {
                     page.svg = PageSvg::Pending;
-                    out.push(Effect::Typeset(typeset::Request::Page {
+                    out.push(Effect::Typeset(typst::Request::Page {
                         buffer,
-                        main: buffers[buffer].path.clone(),
+                        main: buffers[buffer].file.path.to_path_buf(),
                         page: index,
                         hash: page.hash,
                     }));
@@ -217,27 +244,22 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
         let rope = doc.text.slice(..);
         let at = text.selection.primary().cursor(rope);
         let cursor = rope.char_to_line(at);
-        // Beside the source the pages follow its cursor, seen once its lookup starts.
-        let wanted = match (&typst.pages, view.locating, beside) {
-            (None, _, _) => None,
-            (Some(_), Locating::Line(line), _) => Some((
-                doc.text.line_to_byte(line.min(doc.text.len_lines() - 1)),
-                None,
-            )),
-            (Some(_), _, BesideMut::Source(Some(seen), _)) if seen.cursor == cursor => None,
-            (Some(_), _, BesideMut::Source(seen, _)) => Some((rope.char_to_byte(at), Some(seen))),
-            (Some(_), _, BesideMut::Alone) => None,
+        let wanted = match &typst.pages {
+            None => None,
+            Some(_) => view.follow(beside, cursor),
         };
+        // The cursor counts as seen once its lookup starts.
         match (wanted, typst.locate) {
-            (Some((byte, seen)), Busy::Idle) => {
+            (Some(follow), Busy::Idle) => {
                 typst.locate = Busy::Running;
-                match seen {
-                    Some(seen) => *seen = Some(PagesSeen { cursor }),
-                    None => {}
-                }
-                out.push(Effect::Typeset(typeset::Request::Locate {
+                let byte = match follow {
+                    Follow::Line(line) => doc.text.line_to_byte(line.min(doc.text.len_lines() - 1)),
+                    Follow::Cursor(_) => rope.char_to_byte(at),
+                };
+                follow.seen(cursor);
+                out.push(Effect::Typeset(typst::Request::Locate {
                     buffer,
-                    main: buffers[buffer].path.clone(),
+                    main: buffers[buffer].file.path.to_path_buf(),
                     cursor: byte,
                 }));
             }
@@ -288,9 +310,7 @@ pub fn click(
     match of {
         PagesOf::Typst => {}
         PagesOf::Latex => {
-            let Some((build, main)) =
-                (state.latex.build_of(buffer)).zip(state.latex.main_of(buffer))
-            else {
+            let Some(build) = state.latex.build_of(buffer) else {
                 return;
             };
             let Some(shown) = &build.shown else {
@@ -300,25 +320,12 @@ pub fn click(
             let Some((page, on)) = view.view.frame(stack, viewport).hit(stack, at) else {
                 return;
             };
-            let Some(line) = (shown.built(page.index.0))
-                .and_then(|built| built.synctex.source(page.index.0, on.x, on.y))
+            let Some(found) =
+                (shown.built(page.index.0)).and_then(|built| built.synctex.source(page.index, on))
             else {
                 return;
             };
-            let at = LineColumn {
-                line: line.line.saturating_sub(1) as usize,
-                column: 0,
-            };
-            let file = match line.file.strip_prefix(main.root()) {
-                Ok(_) => SourceFile::Project(line.file.clone()),
-                Err(_) => SourceFile::TexTree(line.file.clone()),
-            };
-            return match file {
-                SourceFile::Project(path) => goto_source(state, pane, path, at, out),
-                file @ (SourceFile::Embedded(_)
-                | SourceFile::Package(_)
-                | SourceFile::TexTree(_)) => state.notice = Some(Notice::OutsideProject { file }),
-            };
+            return jump(state, pane, found, out);
         }
     }
     let Some(Compiled { stack, .. }) = state.compiles.get(buffer).and_then(|t| t.pages.as_ref())
@@ -329,44 +336,23 @@ pub fn click(
     let Some((page, on)) = view.view.frame(stack, viewport).hit(stack, at) else {
         return;
     };
-    out.push(Effect::Typeset(typeset::Request::Click {
+    out.push(Effect::Typeset(typst::Request::Click {
         pane,
-        main: state.buffers[buffer].path.clone(),
-        at: PagePoint {
-            page: page.index.0,
-            x: Pt(on.x),
-            y: Pt(on.y),
+        main: state.buffers[buffer].file.path.to_path_buf(),
+        at: Spot {
+            page: page.index,
+            at: on,
         },
     }));
 }
 
 /// The first error, else the first warning, opens at its place.
 pub fn status(state: &State, pane: PaneId) -> Option<Status<'_>> {
-    let none: &[Diagnostic] = &[];
-    let no_warnings: &[Warning] = &[];
     match state.layout.panes().get(pane)?.active_text()?.showing() {
         Showing::Pages(text, _, _, PagesOf::Typst) => {
             let typst = state.compiles.get(text.buffer())?;
-            let compiled = typst.pages.as_ref();
-            let drawn = match (compiled, &typst.outcome) {
-                (Some(_), _) => Drawn::Yes,
-                (None, Outcome::Pending) => Drawn::Waiting,
-                (None, Outcome::Compiled | Outcome::Failed(_)) => Drawn::No,
-            };
-            Some(match &typst.outcome {
-                Outcome::Failed(errors) => Status::Pages {
-                    errors,
-                    warnings: no_warnings,
-                    drawn,
-                    look: Look::Stale,
-                },
-                Outcome::Pending | Outcome::Compiled => Status::Pages {
-                    errors: none,
-                    warnings: compiled.map_or(no_warnings, |compiled| &compiled.warnings),
-                    drawn,
-                    look: Look::Current,
-                },
-            })
+            let shown = (typst.pages.as_ref()).map(|compiled| (&[][..], &compiled.warnings[..]));
+            Some(pages_status(&typst.outcome, shown))
         }
         Showing::Pages(text, _, _, PagesOf::Latex) => {
             match (
@@ -386,33 +372,43 @@ pub fn status(state: &State, pane: PaneId) -> Option<Status<'_>> {
                 ) => {}
             }
             let build = state.latex.build_of(text.buffer())?;
-            let drawn = match (&build.shown, &build.outcome) {
-                (Some(_), _) => Drawn::Yes,
-                (None, latex::Outcome::Pending) => Drawn::Waiting,
-                (None, latex::Outcome::Built | latex::Outcome::Failed(_)) => Drawn::No,
-            };
-            Some(match (&build.outcome, &build.shown) {
-                (latex::Outcome::Failed(errors), _) => Status::Pages {
-                    errors,
-                    warnings: no_warnings,
-                    drawn,
-                    look: Look::Stale,
-                },
-                (latex::Outcome::Pending | latex::Outcome::Built, Some(shown)) => Status::Pages {
-                    errors: &shown.latest().errors,
-                    warnings: &shown.latest().warnings,
-                    drawn,
-                    look: Look::Current,
-                },
-                (latex::Outcome::Pending | latex::Outcome::Built, None) => Status::Pages {
-                    errors: none,
-                    warnings: no_warnings,
-                    drawn,
-                    look: Look::Current,
-                },
-            })
+            let shown = (build.shown.as_ref())
+                .map(|shown| (&shown.latest().errors[..], &shown.latest().warnings[..]));
+            Some(pages_status(&build.outcome, shown))
         }
         Showing::Source(_) | Showing::Diff(..) | Showing::Document(..) => None,
+    }
+}
+
+// A failed run greys the pages it left. Otherwise the shown pages say what they hold.
+fn pages_status<'a>(
+    outcome: &'a Outcome,
+    shown: Option<(&'a [Diagnostic], &'a [Warning])>,
+) -> Status<'a> {
+    let drawn = match (shown, outcome) {
+        (Some(_), _) => Drawn::Yes,
+        (None, Outcome::Pending) => Drawn::Waiting,
+        (None, Outcome::Done | Outcome::Failed(_)) => Drawn::No,
+    };
+    match (outcome, shown) {
+        (Outcome::Failed(errors), _) => Status::Pages {
+            errors: errors.all(),
+            warnings: &[],
+            drawn,
+            look: Look::Stale,
+        },
+        (Outcome::Pending | Outcome::Done, Some((errors, warnings))) => Status::Pages {
+            errors,
+            warnings,
+            drawn,
+            look: Look::Current,
+        },
+        (Outcome::Pending | Outcome::Done, None) => Status::Pages {
+            errors: &[],
+            warnings: &[],
+            drawn,
+            look: Look::Current,
+        },
     }
 }
 
@@ -449,21 +445,35 @@ pub fn goto_diagnostic(state: &mut State, pane: PaneId, out: &mut Vec<Effect>) {
             return;
         }
     };
-    let (path, at) = match &first.origin {
-        Origin::Span {
+    match &first.origin {
+        Origin::Span { file, start, .. } => {
+            let found = Jump::Source {
+                file: file.clone(),
+                at: *start,
+            };
+            jump(state, pane, found, out)
+        }
+        Origin::Detached => {}
+    }
+}
+
+// Where a click or a diagnostic leads: a source line, a link, or another place in the pages.
+pub fn jump(state: &mut State, pane: PaneId, to: Jump, out: &mut Vec<Effect>) {
+    match to {
+        Jump::Source {
             file: SourceFile::Project(path),
-            start,
-            ..
-        } => (path.clone(), *start),
-        Origin::Span {
+            at,
+        } => goto_source(state, pane, path, at, out),
+        Jump::Source {
             file: file @ (SourceFile::Embedded(_) | SourceFile::Package(_) | SourceFile::TexTree(_)),
             ..
-        } => {
-            return state.notice = Some(Notice::OutsideProject { file: file.clone() });
-        }
-        Origin::Detached => return,
-    };
-    goto_source(state, pane, path, at, out);
+        } => state.notice = Some(Notice::OutsideProject { file }),
+        Jump::Url(url) => out.push(Effect::OpenUrl(url)),
+        Jump::Page(at) => match state.layout.pages_mut(pane) {
+            Some((_, view, _)) => view.show(at),
+            None => {}
+        },
+    }
 }
 
 /// Opens `path` in `pane` with the cursor at `at`: as source, or beside its rendering in a split.
@@ -489,11 +499,43 @@ pub fn goto_source(
         state,
         path,
         arrive,
-        Some(Target::Position(Position {
-            line: at.line,
-            column: at.column,
-        })),
+        Some(Target::Position(at)),
         OpenAs::Permanent,
         out,
     );
+}
+
+impl Errors {
+    // An empty list stands for one detached error that says `otherwise`.
+    pub fn of(errors: Vec<Diagnostic>, otherwise: &str) -> Errors {
+        match errors.len() {
+            0 => Errors(vec![Diagnostic {
+                origin: Origin::Detached,
+                message: otherwise.to_owned(),
+                hints: Vec::new(),
+            }]),
+            _ => Errors(errors),
+        }
+    }
+
+    pub fn all(&self) -> &[Diagnostic] {
+        &self.0
+    }
+
+    pub fn first(&self) -> &Diagnostic {
+        &self.0[0]
+    }
+}
+
+impl Follow<'_> {
+    // The line the pages go to, with the cursor on `cursor` marked as seen.
+    pub fn seen(self, cursor: usize) -> usize {
+        match self {
+            Follow::Line(line) => line,
+            Follow::Cursor(seen) => {
+                *seen = Some(PagesSeen { cursor });
+                cursor
+            }
+        }
+    }
 }

@@ -32,21 +32,29 @@ fn tree_clicks_toggle_directories_and_open_files() {
     assert_eq!(h.state.sidebar, Sidebar::Files(Files::Editor));
 
     let src = row(&h, "src");
-    h.run(|state, out| panes::click_tree(state, src, Click::Single, Pick::Only, out));
+    h.run(|state, out| {
+        state::sidebar::tree::click_tree(state, src, Click::Single, Pick::Only, out)
+    });
     assert_eq!(h.state.sidebar, Sidebar::Files(Files::Tree));
     assert_eq!(h.state.tree.cursor, src);
     assert_eq!(h.state.tree.rows[src].kind, RowKind::Dir(Fold::Expanded));
 
     let lib = row(&h, "src/lib.rs");
-    h.run(|state, out| panes::click_tree(state, lib, Click::Single, Pick::Only, out));
+    h.run(|state, out| {
+        state::sidebar::tree::click_tree(state, lib, Click::Single, Pick::Only, out)
+    });
     assert_eq!(h.focused_path(), Some(canonical(dir.path(), "src/lib.rs")));
     assert_eq!(h.state.sidebar, Sidebar::Files(Files::Editor));
 
-    h.run(|state, out| panes::click_tree(state, src, Click::Single, Pick::Only, out));
+    h.run(|state, out| {
+        state::sidebar::tree::click_tree(state, src, Click::Single, Pick::Only, out)
+    });
     assert_eq!(h.state.tree.rows[src].kind, RowKind::Dir(Fold::Collapsed));
     // Rows past the end are ignored.
     let rows = h.state.tree.rows.len();
-    h.run(|state, out| panes::click_tree(state, rows, Click::Single, Pick::Only, out));
+    h.run(|state, out| {
+        state::sidebar::tree::click_tree(state, rows, Click::Single, Pick::Only, out)
+    });
     assert_eq!(h.state.tree.cursor, src);
 }
 
@@ -65,7 +73,7 @@ fn picker_click_opens_the_row() {
             .expect("b.txt listed"),
         Overlay::None | Overlay::Prompt(_) | Overlay::Confirm(_) => panic!("picker not open"),
     };
-    h.run(|state, out| panes::click_picker(state, target, out));
+    h.run(|state, out| state::input::picker::click_picker(state, target, out));
     assert!(matches!(h.state.overlay, Overlay::None));
     assert_eq!(h.focused_path(), Some(canonical(dir.path(), "b.txt")));
 }
@@ -146,7 +154,7 @@ fn previews_load_in_jobs_and_are_cached() {
             .position(|&index| picker.items.label(index) == label)
             .expect("listed");
         let mut out = Vec::new();
-        panes::request_preview(&mut h.state, &mut out);
+        state::input::picker::request_preview(&mut h.state, &mut out);
         let queued = out
             .iter()
             .filter(|effect| matches!(effect, Effect::Job(Job::Preview { .. })))
@@ -184,8 +192,10 @@ fn previews_load_in_jobs_and_are_cached() {
     }
     assert_eq!(preview(&h, "bin.dat"), "none", "oldest entry evicted");
 
-    h.run(|state, out| panes::picker(state, PickerCommand::Cancel, out));
-    h.run(|state, out| panes::picker(state, PickerCommand::Open(PickerKind::Commands), out));
+    h.run(|state, out| state::input::picker::command(state, PickerCommand::Cancel, out));
+    h.run(|state, out| {
+        state::input::picker::command(state, PickerCommand::Open(PickerKind::Commands), out)
+    });
     assert!(matches!(h.state.overlay, Overlay::Picker(_)));
 }
 
@@ -236,7 +246,9 @@ fn a_folder_toggles_on_every_click_however_quick() {
     let expanded = RowKind::Dir(Fold::Expanded);
     let collapsed = RowKind::Dir(Fold::Collapsed);
     for (count, fold) in [(1, expanded), (2, collapsed), (3, expanded), (1, collapsed)] {
-        h.run(|state, out| panes::click_tree(state, src, Click::of(count), Pick::Only, out));
+        h.run(|state, out| {
+            state::sidebar::tree::click_tree(state, src, Click::of(count), Pick::Only, out)
+        });
         assert_eq!(h.state.tree.rows[src].kind, fold, "click count {count}");
     }
 }

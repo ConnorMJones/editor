@@ -7,8 +7,9 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use helix_core::Rope;
 use model::color::{Palette, Rgb};
 use state::project::links::Index;
+use state::render::figures::{self, Look};
 use state::render::markdown::{self, Base};
-use state::render::typeset::{self, Done, Look, Request};
+use state::render::typst::{self, Done, Request};
 
 const LOOK: Look = Look {
     text: Rgb {
@@ -54,7 +55,7 @@ fn turnaround(typesetter: &mut Typesetter, text: &mut String, seed: usize) -> us
     let source = Rope::from(note(seed));
     let parsed = markdown::parse(source.slice(..), base, None);
     let mut requests = Vec::new();
-    typeset::each_figure(&parsed.blocks, |figure, source| {
+    figures::each_figure(&parsed.blocks, |figure, source| {
         requests.push(Request::Figure {
             figure,
             look: LOOK,
@@ -63,7 +64,7 @@ fn turnaround(typesetter: &mut Typesetter, text: &mut String, seed: usize) -> us
     });
     requests
         .into_iter()
-        .map(|request| match typeset::run(typesetter, request, text) {
+        .map(|request| match typst::run(typesetter, request, text) {
             Done::Figure { result, .. } => result.expect("formula typesets").bytes.len(),
             Done::Pages { .. }
             | Done::Page { .. }

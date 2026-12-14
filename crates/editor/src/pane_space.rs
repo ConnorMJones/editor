@@ -44,3 +44,12 @@ pub fn report_measure(
         }
     }
 }
+
+pub fn on_pane(
+    workspace: &Workspace,
+    pane: PaneId,
+    position: gpui::Point<Pixels>,
+) -> Option<(Point<Pane>, Viewport)> {
+    let bounds = *workspace.areas.surfaces.borrow().get(pane)?;
+    Some((pane_point(bounds, position), viewport(bounds)?))
+}

@@ -2,6 +2,7 @@
 
 pub mod display;
 pub mod draws;
+pub mod drop;
 pub mod layout;
 pub mod mode;
 pub mod panes;

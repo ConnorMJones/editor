@@ -6,10 +6,11 @@ use model::sheet::Viewport;
 use model::units::Px;
 use model::window::{Axis, Side};
 use state::project::path::RelPath;
+use state::view::drop::Dragged;
 use state::view::layout::TabPane;
 use state::view::layout::{DropOn, PanePoint, Zone};
 use state::view::layout::{Node, PaneId};
-use state::view::panes::{self, Arrive, Dragged};
+use state::view::panes::Arrive;
 use state::view::tab::TextTabs;
 
 use crate::harness::Harness;
@@ -45,7 +46,7 @@ fn centre() -> Zone {
 }
 
 fn drop(h: &mut Harness, dragged: Dragged, on: DropOn) {
-    h.run(|state, out| panes::dropped(state, dragged, on, out));
+    h.run(|state, out| state::view::drop::dropped(state, dragged, on, out));
 }
 
 /// The root split's axis and its panes in order, for a layout one split deep.
@@ -235,7 +236,7 @@ fn image_marks(h: &Harness) -> usize {
     match h.state.layout.focused().active() {
         Some(state::view::tab::Tab::Ink(state::drawing::InkTabs::Paged(tab))) => {
             let drawing = ink::doc::Drawing::marks(
-                h.state.pageds[tab.file()].edited.drawing(),
+                h.state.pageds[tab.file()].edited.get(),
                 ink::doc::PageLayer {
                     page: ink::doc::PageIndex(0),
                     layer: ink::doc::LayerIndex(0),

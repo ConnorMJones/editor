@@ -12,7 +12,10 @@ use model::job::{Start, Then};
 pub fn request_bases(state: &mut State, buffer: BufferId, out: &mut Vec<Effect>) {
     let entry = &mut state.buffers[buffer];
     let diff = &mut entry.diff;
-    match (&state.project.git, locate(&state.project.git, &entry.path)) {
+    match (
+        &state.project.git,
+        locate(&state.project.git, &entry.file.path),
+    ) {
         // The first status refresh requests every buffer's bases.
         (Repo::Unknown, _) => {}
         (Repo::None | Repo::Found { .. }, None) => diff.bases = Bases::NoRepo,
@@ -54,7 +57,7 @@ pub fn bases_read(
     };
     let diff = &mut entry.diff;
     let again = diff.read.finish();
-    let result = match (result, locate(&state.project.git, &entry.path)) {
+    let result = match (result, locate(&state.project.git, &entry.file.path)) {
         (Ok(read), Some((_, now))) if now == path => Ok(read),
         // The buffer was renamed or left the repository while the read ran.
         (Ok(_), Some(_) | None) => return request_bases(state, buffer, out),

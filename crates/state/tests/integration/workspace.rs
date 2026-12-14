@@ -4,12 +4,13 @@ use std::path::Path;
 use helix_core::Syntax;
 use model::git::GitStatus;
 use model::notice::Notice;
+use state::file::Disk;
 use state::input::picker::Items;
 use state::project::files::{FileIndex, Indexed};
 use state::project::path::RelPath;
 use state::sidebar::Pick;
 use state::sidebar::tree::{RowKind, TreeAction, TreeEdit, TreeTarget};
-use state::text::buffer::{Disk, Highlight, ParseJob};
+use state::text::buffer::{Highlight, ParseJob};
 use state::text::highlight;
 use state::view::layout::Node;
 use state::view::layout::TabPane;
@@ -249,9 +250,9 @@ fn save_all_updates_git_status() {
     );
 
     h.keys(":o src/a.txt<ret>ix<esc>");
-    assert!(h.doc().is_modified());
+    assert!(h.modified());
     h.keys("<C-k><C-s>");
-    assert!(!h.doc().is_modified());
+    assert!(!h.modified());
     assert_eq!(status(&h.state, "src/a.txt"), Some(GitStatus::Modified));
     assert_eq!(status(&h.state, "src"), Some(GitStatus::Modified));
 }
@@ -273,14 +274,15 @@ fn external_changes_reload_clean_and_flag_dirty() {
     ]);
 
     assert_eq!(h.doc().text.to_string(), "new contents\n");
-    assert!(!h.doc().is_modified());
+    assert!(!h.modified());
     let disk = |h: &Harness, name: &str| {
         let path = canonical(dir.path(), name);
         h.state
             .buffers
             .values()
-            .find(|b| b.path == path)
+            .find(|b| *b.file.path == path)
             .unwrap()
+            .file
             .disk
     };
     assert!(matches!(disk(&h, "clean.txt"), Disk::Synced { .. }));
@@ -305,7 +307,7 @@ fn own_writes_do_not_flag_changes() {
     h.keys(":o a.txt<ret>ix<esc>:w<ret>iy<esc>");
     h.changed(vec![canonical(dir.path(), "a.txt")]);
     let buffer = h.state.buffers.values().next().unwrap();
-    assert!(matches!(buffer.disk, Disk::Synced { .. }));
+    assert!(matches!(buffer.file.disk, Disk::Synced { .. }));
     assert_eq!(h.doc().text.to_string(), "xya");
 }
 
@@ -405,24 +407,32 @@ fn tree_menu_creates_files_and_folders_renames_and_deletes() {
     h.keys("<space>e");
 
     // New Folder on the root never needs a trailing slash.
-    h.run(|state, out| panes::tree_action(state, TreeTarget::Root, TreeAction::NewFolder, out));
+    h.run(|state, out| {
+        state::sidebar::tree::tree_action(state, TreeTarget::Root, TreeAction::NewFolder, out)
+    });
     h.keys("docs<ret>");
     assert!(dir.path().join("docs").is_dir());
 
     // New File on a folder row creates inside it.
     let src = row(&h, "src");
-    h.run(|state, out| panes::tree_action(state, TreeTarget::Row(src), TreeAction::NewFile, out));
+    h.run(|state, out| {
+        state::sidebar::tree::tree_action(state, TreeTarget::Row(src), TreeAction::NewFile, out)
+    });
     h.keys("main.rs<ret>");
     assert!(dir.path().join("src/main.rs").is_file());
 
     h.keys("<space>e");
     let a = row(&h, "a.txt");
-    h.run(|state, out| panes::tree_action(state, TreeTarget::Row(a), TreeAction::Rename, out));
+    h.run(|state, out| {
+        state::sidebar::tree::tree_action(state, TreeTarget::Row(a), TreeAction::Rename, out)
+    });
     h.keys("<bs><bs><bs><bs><bs>b.txt<ret>");
     assert!(dir.path().join("b.txt").is_file());
 
     let b = row(&h, "b.txt");
-    h.run(|state, out| panes::tree_action(state, TreeTarget::Row(b), TreeAction::Delete, out));
+    h.run(|state, out| {
+        state::sidebar::tree::tree_action(state, TreeTarget::Row(b), TreeAction::Delete, out)
+    });
     h.keys("y<ret>");
     assert!(!dir.path().join("b.txt").exists());
 }
@@ -434,7 +444,9 @@ fn leaving_the_tree_drops_the_line_being_typed() {
     let mut h = Harness::new(dir.path());
     h.keys("<space>e");
     let a = row(&h, "a.txt");
-    h.run(|state, out| panes::tree_action(state, TreeTarget::Row(a), TreeAction::Rename, out));
+    h.run(|state, out| {
+        state::sidebar::tree::tree_action(state, TreeTarget::Row(a), TreeAction::Rename, out)
+    });
     assert!(matches!(h.state.sidebar, Sidebar::Files(Files::Edit(_))));
     let focus = h.state.layout.focus();
     h.run(|state, _| panes::focus_pane(state, focus));
@@ -458,7 +470,7 @@ fn dragging_moves_entries_between_folders() {
     // Onto a folder moves into it, and an open buffer follows the file.
     let docs = row(&h, "docs");
     h.run(|state, out| {
-        panes::move_entry(
+        state::sidebar::tree::move_entry(
             state,
             RelPath::parse("a.txt").unwrap(),
             TreeTarget::Row(docs),
@@ -477,7 +489,7 @@ fn dragging_moves_entries_between_folders() {
     }
     let b = row(&h, "docs/b.md");
     h.run(|state, out| {
-        panes::move_entry(
+        state::sidebar::tree::move_entry(
             state,
             RelPath::parse("src/c.rs").unwrap(),
             TreeTarget::Row(b),
@@ -486,7 +498,7 @@ fn dragging_moves_entries_between_folders() {
     });
     assert!(dir.path().join("docs/c.rs").is_file());
     h.run(|state, out| {
-        panes::move_entry(
+        state::sidebar::tree::move_entry(
             state,
             RelPath::parse("docs/b.md").unwrap(),
             TreeTarget::Root,
@@ -501,7 +513,7 @@ fn dragging_moves_entries_between_folders() {
     h.keys("l");
     let inner = row(&h, "src/inner");
     h.run(|state, out| {
-        panes::move_entry(
+        state::sidebar::tree::move_entry(
             state,
             RelPath::parse("src").unwrap(),
             TreeTarget::Row(inner),
@@ -515,7 +527,7 @@ fn dragging_moves_entries_between_folders() {
     fs::write(dir.path().join("src/b.md"), "other").unwrap();
     let src = row(&h, "src");
     h.run(|state, out| {
-        panes::move_entry(
+        state::sidebar::tree::move_entry(
             state,
             RelPath::parse("b.md").unwrap(),
             TreeTarget::Row(src),
@@ -611,7 +623,7 @@ fn picked_tree_entries_are_deleted_together() {
     h.keys("<space>e");
     let click = |h: &mut Harness, path: &str, pick| {
         let at = row(h, path);
-        h.run(|state, out| panes::click_tree(state, at, Click::Single, pick, out));
+        h.run(|state, out| state::sidebar::tree::click_tree(state, at, Click::Single, pick, out));
     };
     click(&mut h, "a.txt", Pick::Only);
     click(&mut h, "c.txt", Pick::Extend);
@@ -620,7 +632,9 @@ fn picked_tree_entries_are_deleted_together() {
     assert_eq!(h.state.tree.selected.len(), 2, "a and c are left");
 
     let c = row(&h, "c.txt");
-    h.run(|state, out| panes::tree_action(state, TreeTarget::Row(c), TreeAction::Delete, out));
+    h.run(|state, out| {
+        state::sidebar::tree::tree_action(state, TreeTarget::Row(c), TreeAction::Delete, out)
+    });
     h.keys("y<ret>");
     assert!(!dir.path().join("a.txt").exists());
     assert!(!dir.path().join("c.txt").exists());
@@ -631,7 +645,9 @@ fn picked_tree_entries_are_deleted_together() {
     click(&mut h, "docs", Pick::Only);
     click(&mut h, "docs/inner.txt", Pick::Toggle);
     let d = row(&h, "d.txt");
-    h.run(|state, out| panes::tree_action(state, TreeTarget::Row(d), TreeAction::Delete, out));
+    h.run(|state, out| {
+        state::sidebar::tree::tree_action(state, TreeTarget::Row(d), TreeAction::Delete, out)
+    });
     assert!(
         h.state.tree.selected.is_empty(),
         "right-clicking outside the pick drops it"
@@ -641,7 +657,9 @@ fn picked_tree_entries_are_deleted_together() {
     click(&mut h, "d.txt", Pick::Toggle);
     click(&mut h, "docs/inner.txt", Pick::Toggle);
     let docs = row(&h, "docs");
-    h.run(|state, out| panes::tree_action(state, TreeTarget::Row(docs), TreeAction::Delete, out));
+    h.run(|state, out| {
+        state::sidebar::tree::tree_action(state, TreeTarget::Row(docs), TreeAction::Delete, out)
+    });
     match &h.state.sidebar {
         Sidebar::Files(Files::Edit(TreeEdit::Delete { first, rest, .. })) => {
             assert_eq!((first.path.as_str(), rest.len()), ("docs", 0))
@@ -709,7 +727,9 @@ fn renaming_edits_the_name_and_keeps_the_folder() {
     h.state.tree.cursor = notes;
     h.keys("l");
     let old = row(&h, "notes/old");
-    h.run(|state, out| panes::tree_action(state, TreeTarget::Row(old), TreeAction::Rename, out));
+    h.run(|state, out| {
+        state::sidebar::tree::tree_action(state, TreeTarget::Row(old), TreeAction::Rename, out)
+    });
     assert!(matches!(
         &h.state.sidebar,
         Sidebar::Files(Files::Edit(state::sidebar::tree::TreeEdit::Rename { line, .. })) if line == "old"

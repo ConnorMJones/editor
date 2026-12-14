@@ -11,7 +11,7 @@ use crate::view::layout::{Pane, PaneId};
 use crate::view::scroll;
 use crate::view::tab::{Beside, BesideMut, NoMode, Share, Showing, ShowingMut, Tab, TextTabs};
 
-/// `space d`, `space V`: the focused tab in `shown`, or back to its source from there.
+// `z r`, `z v`, `z d`, `z s`: the focused tab in `shown`, or back to its source from there.
 pub fn toggle(state: &mut State, shown: Shown) {
     match state.layout.focused().active_text().map(TextTabs::shown) {
         Some(current) if current == shown => show(state, Shown::Source),
@@ -20,7 +20,7 @@ pub fn toggle(state: &mut State, shown: Shown) {
     }
 }
 
-/// `space tab`: the focused tab in the next mode its kind of file has.
+// `z tab`: the focused tab in the next mode its kind of file has.
 pub fn cycle(state: &mut State, direction: Direction) {
     match state
         .layout
@@ -76,7 +76,7 @@ pub fn show(state: &mut State, shown: Shown) {
         Ok(()) => {}
         Err(NoMode) => {
             return *notice = Some(Notice::NotRenderable {
-                path: buffers[buffer].path.clone(),
+                path: buffers[buffer].file.path.to_path_buf(),
             });
         }
     }

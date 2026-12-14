@@ -24,11 +24,11 @@ use state::json_canvas::JsonCanvasId;
 use state::project::links::{self, LinkFrom, Origin as LinkOrigin, Resolution};
 use state::render::book::{Align, BookTarget, InChapter, Layout, NoTask};
 use state::render::document::BlockClick;
+use state::render::figures::Figures;
 use state::render::flow::{Flow, Lines, Origin};
 use state::render::markdown::{
     self, BlockKind, CalloutFold, Column, EmbedKind, LinkTarget, ListKind, NoteBlock, RowKind, Task,
 };
-use state::render::typeset::Figures;
 use state::text::buffer::BufferId;
 use state::view::layout::PaneId;
 

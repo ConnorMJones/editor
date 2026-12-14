@@ -9,17 +9,17 @@ use model::latex::sources::{Class, EXTENSION, TexFile, lexical, mains_of, scan, 
 use model::latex::synctex::{Fit, Place, SyncTex};
 use model::latex::{BadMain, InstallError, MAGIC_LINES, Magic, Main, Progress, magic};
 use model::sheet::Stack;
-use model::typeset::{Diagnostic, Origin, PageHash, PagePoint, Warning};
-use model::units::Pt;
+use model::typeset::{Diagnostic, PageHash, Warning};
 use reader::pdf::Document;
 use slotmap::SecondaryMap;
 
+use crate::file::OpenFile;
 use crate::job::Job;
 use crate::project::files::FileIndex;
-use crate::render::pages::{Locating, PagesSeen};
+use crate::render::pages::{Errors, Locating, Outcome};
 use crate::text::buffer::BufferId;
 use crate::view::layout::{Pane, TabPane};
-use crate::view::tab::{BesideMut, PagesOf, Showing, ShowingMut, TextTabs};
+use crate::view::tab::{PagesOf, Showing, ShowingMut, TextTabs};
 use crate::{Effect, State};
 
 pub const CLASS_LINES: usize = 50;
@@ -101,13 +101,6 @@ pub enum BuildRun {
 pub struct BuildInputs {
     pub disk: u64,
     pub unsaved: Vec<(BufferId, u64)>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Pending,
-    Built,
-    Failed(Vec<Diagnostic>),
 }
 
 pub struct Built {
@@ -323,7 +316,7 @@ impl Shown {
         self.built(index)?.page(index)
     }
 
-    pub fn place(&self, file: &Path, line: u32) -> Option<Place> {
+    pub fn place(&self, file: &Path, line: usize) -> Option<Place> {
         let mut places = (self.builds()).filter_map(|built| built.synctex.place(file, line));
         let newest = places.next()?;
         match newest.fit {
@@ -384,7 +377,7 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
             Some(resolved) if (resolved.version, resolved.sources) == current => continue,
             Some(_) | None => {}
         }
-        let dir = entry.path.parent().unwrap_or(project.root.path());
+        let dir = entry.file.path.parent().unwrap_or(project.root.path());
         let head: String = (entry.doc.text.lines().take(CLASS_LINES))
             .map(std::borrow::Cow::<str>::from)
             .collect();
@@ -398,7 +391,7 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
         };
         let (lookup, main) = match (named, scan(&head).class) {
             (Some(file), _) => (Lookup::Own, found(file)),
-            (None, Class::Main) => (Lookup::Own, found(entry.path.clone())),
+            (None, Class::Main) => (Lookup::Own, found(entry.file.path.to_path_buf())),
             (None, Class::Subfile { main }) => {
                 let named = source(dir, &main, Path::is_file);
                 let main = match named {
@@ -413,7 +406,7 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
                 let main = match &latex.sources.files {
                     None => MainOf::Finding,
                     Some(files) => {
-                        let mains = mains_of(&entry.path, files);
+                        let mains = mains_of(&entry.file.path, files);
                         match mains.as_slice() {
                             [] => MainOf::Unknown,
                             [main] => found(main.clone()),
@@ -480,7 +473,7 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
     {
         let under_root = |path: &std::path::Path| path.starts_with(main.root());
         let mut unsaved: Vec<(BufferId, u64)> = (buffers.iter())
-            .filter(|(_, buffer)| under_root(&buffer.path) && buffer.doc.is_modified())
+            .filter(|(_, buffer)| under_root(&buffer.file.path) && buffer.is_modified())
             .map(|(id, buffer)| (id, buffer.doc.version))
             .collect();
         unsaved.sort_unstable();
@@ -515,18 +508,18 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
                 };
                 let cursor = focused
                     .map(|text| (text, &buffers[text.buffer()]))
-                    .filter(|(_, buffer)| under_root(&buffer.path))
+                    .filter(|(_, buffer)| under_root(&buffer.file.path))
                     .map(|(text, buffer)| {
                         let rope = buffer.doc.text.slice(..);
                         LineMark {
-                            file: buffer.path.clone(),
+                            file: buffer.file.path.to_path_buf(),
                             line: rope.char_to_line(text.selection.primary().cursor(rope)) as u32
                                 + 1,
                         }
                     });
                 let unsaved = (inputs.unsaved.iter())
                     .map(|(id, _)| UnsavedBuffer {
-                        file: buffers[*id].path.clone(),
+                        file: buffers[*id].file.path.to_path_buf(),
                         text: buffers[*id].doc.text.clone(),
                     })
                     .collect();
@@ -557,24 +550,12 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
         let buffer = &buffers[text.buffer()];
         let rope = buffer.doc.text.slice(..);
         let cursor = rope.char_to_line(text.selection.primary().cursor(rope));
-        // Beside the source the pages follow its cursor once per line it moves to.
-        let line = match (view.locating, beside) {
-            (Locating::Line(line), _) => line,
-            (Locating::Settled, BesideMut::Source(Some(seen), _)) if seen.cursor == cursor => {
-                continue;
-            }
-            (Locating::Settled, BesideMut::Source(seen, _)) => {
-                *seen = Some(PagesSeen { cursor });
-                cursor
-            }
-            (Locating::Settled, BesideMut::Alone) => continue,
+        let Some(follow) = view.follow(beside, cursor) else {
+            continue;
         };
-        match shown.place(&buffer.path, line as u32 + 1) {
-            Some(place) => view.show(PagePoint {
-                page: place.page,
-                x: Pt(place.x),
-                y: Pt(place.y),
-            }),
+        let line = follow.seen(cursor);
+        match shown.place(&buffer.file.path, line) {
+            Some(place) => view.show(place.at),
             None => view.locating = Locating::Settled,
         }
     }
@@ -620,22 +601,16 @@ pub fn finish(state: &mut State, done: Done) {
                 }
                 Step::PassDone(built) => {
                     build.show(Shown::Complete(built));
-                    build.outcome = Outcome::Built;
+                    build.outcome = Outcome::Done;
                 }
                 Step::Complete(built) => {
                     build.show(Shown::Complete(built));
-                    build.outcome = Outcome::Built;
+                    build.outcome = Outcome::Done;
                     build.run = BuildRun::Idle;
                 }
                 Step::Failed(errors) => {
-                    build.outcome = match errors.is_empty() {
-                        true => Outcome::Failed(vec![Diagnostic {
-                            origin: Origin::Detached,
-                            message: "the build failed without a message".into(),
-                            hints: Vec::new(),
-                        }]),
-                        false => Outcome::Failed(errors),
-                    };
+                    let errors = Errors::of(errors, "the build failed without a message");
+                    build.outcome = Outcome::Failed(errors);
                     build.run = BuildRun::Idle;
                 }
                 Step::Superseded => build.run = BuildRun::Idle,

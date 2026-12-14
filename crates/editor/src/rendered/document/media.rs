@@ -4,8 +4,8 @@ use gpui::{AnyElement, Div, IntoElement, SharedString, StyledText, TextRun, div,
 use model::picture::{Picture, Source};
 use model::theme::Theme;
 use model::units::Px;
+use state::render::figures::{Probe, Render};
 use state::render::markdown::{Figure, FigureKind, ImageFile, ImagePlace};
-use state::render::typeset::{Probe, Render};
 use state::viewer::Probed;
 
 use super::{Draw, Drawable};

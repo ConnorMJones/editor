@@ -1,16 +1,16 @@
 use std::collections::HashMap;
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use helix_core::{Rope, RopeSlice};
 use ink::tool::Corner;
 use jsoncanvas::{
-    Area, Change, EdgeId, Edited, End, HistoryError, JsonCanvas, JsonCanvasColor, Labelled,
-    NewEdge, NewNode, NodeId, NodeKind, Offset, Picked, Revision, Side,
+    Area, Change, EdgeId, End, JsonCanvas, JsonCanvasColor, Labelled, NewEdge, NewNode, NodeId,
+    NodeKind, Offset, Picked, SIDES, Side, along, curve,
 };
 use model::command::{DraftCommand, JsonCanvasCommand};
-use model::geom::{Pane, Point, Rect, Surface, Vector, segment_distance};
+use model::geom::{Pane, Point, Rect, Surface, segment_distance};
+use model::history::{Edited, HistoryError, Revision};
 use model::mode::Mode;
 use model::notice::Notice;
 use model::picture::{Picture, Source};
@@ -20,13 +20,13 @@ use slotmap::{SlotMap, new_key_type};
 
 use crate::draft::{Beside, Draft, Edits, Start};
 use crate::drawing::command::Step;
+use crate::file::Target;
+use crate::file::{Disk, DiskFile, OpenFile};
 use crate::job::Job;
 use crate::project::files::FileIndex;
 use crate::project::path::{FileKind, RelPath, TextKind};
 use crate::reading::Taps;
 use crate::render::markdown::{self, Base, Markdown};
-use crate::text::buffer::Disk;
-use crate::text::buffer::Target;
 use crate::view::layout::PaneId;
 use crate::view::layout::PanePoint;
 use crate::view::panes::Arrive;
@@ -44,9 +44,7 @@ pub const COPY_OFFSET: Offset = Offset {
 pub const TEXT_CARD: (i64, i64) = (260, 60);
 pub const FILE_CARD: (i64, i64) = (400, 400);
 pub const GROUP_MARGIN: i64 = 40;
-pub const BEND: f32 = 80.0;
 pub const EDGE_SAMPLES: usize = 24;
-pub const SIDES: [Side; 4] = [Side::Top, Side::Right, Side::Bottom, Side::Left];
 
 new_key_type! {
     pub struct JsonCanvasId;
@@ -55,12 +53,10 @@ new_key_type! {
 pub type JsonCanvasFiles = SlotMap<JsonCanvasId, JsonCanvasFile>;
 
 pub struct JsonCanvasFile {
-    pub path: Arc<Path>,
-    pub edited: Edited,
-    pub saved: Revision,
+    pub file: DiskFile<Revision>,
+    pub edited: Edited<JsonCanvas>,
     pub files: HashMap<NodeId, Embedded>,
     pub parsed: Parsed,
-    pub disk: Disk,
 }
 
 pub struct JsonCanvasRead {
@@ -432,7 +428,7 @@ impl Resizing {
             }
             Corner::BottomLeft | Corner::BottomRight => (from.y, y.max(from.y + LEAST_SIDE)),
         };
-        area_at(left, top, right - left, bottom - top).unwrap_or(from)
+        Area::new(left, top, right - left, bottom - top).unwrap_or(from)
     }
 }
 
@@ -443,28 +439,19 @@ fn snapped(value: f32, snap: Snap) -> i64 {
     }
 }
 
-pub fn surface(area: Area) -> Rect<Surface> {
-    Rect::spanning(
-        Point::new(area.x as f32, area.y as f32),
-        Point::new(area.right() as f32, area.bottom() as f32),
-    )
-}
-
 impl JsonCanvasFile {
-    pub fn new(path: &Path, read: JsonCanvasRead, disk: Disk) -> JsonCanvasFile {
+    pub fn new(path: Arc<Path>, read: JsonCanvasRead, disk: Disk) -> JsonCanvasFile {
         let edited = Edited::new(read.canvas);
         JsonCanvasFile {
-            path: path.into(),
-            saved: edited.revision(),
+            file: DiskFile::new(path, disk, edited.revision()),
             edited,
             files: read.files,
             parsed: Parsed::Stale,
-            disk,
         }
     }
 
     pub fn canvas(&self) -> &JsonCanvas {
-        self.edited.canvas()
+        self.edited.get()
     }
 
     pub fn keep(
@@ -477,7 +464,7 @@ impl JsonCanvasFile {
         match kept == change {
             true => {}
             false => {
-                self.edited.change(&change)?;
+                self.edited.try_step(|canvas| canvas.apply(&change))?;
                 self.parsed = Parsed::Stale;
             }
         }
@@ -485,20 +472,15 @@ impl JsonCanvasFile {
         Ok(())
     }
 
-    pub fn is_modified(&self) -> bool {
-        self.edited.revision() != self.saved
-    }
-
-    pub fn replace(&mut self, read: JsonCanvasRead, disk: Disk) {
-        self.saved = self.edited.replace(read.canvas);
+    pub fn replace(&mut self, read: JsonCanvasRead) {
+        self.edited.replace(read.canvas);
         self.files.extend(read.files);
         self.parsed = Parsed::Stale;
-        self.disk = disk;
     }
 
     pub fn bounds(&self) -> Option<Rect<Surface>> {
         (self.canvas().nodes().iter())
-            .map(|node| surface(node.area))
+            .map(|node| node.area.surface())
             .reduce(|a, b| a.union(&b))
     }
 
@@ -524,7 +506,7 @@ impl JsonCanvasFile {
             .filter_map(|id| canvas.node(id))
             .find_map(|node| {
                 (Corner::AROUND.into_iter())
-                    .find(|corner| corner.of(&surface(node.area)).distance(at) <= reach)
+                    .find(|corner| corner.of(&node.area.surface()).distance(at) <= reach)
                     .map(|corner| Hit::Handle {
                         node: node.id.clone(),
                         corner,
@@ -537,7 +519,7 @@ impl JsonCanvasFile {
                 .filter_map(|id| canvas.node(id))
                 .find_map(|node| {
                     (SIDES.into_iter())
-                        .find(|side| anchor(node.area, *side).0.distance(at) <= reach)
+                        .find(|side| node.area.anchor(*side).0.distance(at) <= reach)
                         .map(|side| Hit::Side {
                             node: node.id.clone(),
                             side,
@@ -548,7 +530,7 @@ impl JsonCanvasFile {
         let under = |groups: bool| {
             (canvas.nodes().iter().rev())
                 .filter(move |node| matches!(node.kind, NodeKind::Group { .. }) == groups)
-                .find(|node| surface(node.area).contains(at))
+                .find(|node| node.area.surface().contains(at))
                 .map(|node| Pressing::Node {
                     node: node.id.clone(),
                     area: node.area,
@@ -857,7 +839,7 @@ pub fn pointer(state: &mut State, pane: PaneId, phase: Phase, pointer: Pointer) 
             let rect = Rect::spanning(from, to);
             let inside = (file.canvas().nodes().iter())
                 .filter(|node| {
-                    let area = surface(node.area);
+                    let area = node.area.surface();
                     rect.contains(area.min()) && rect.contains(area.max())
                 })
                 .map(|node| node.id.clone())
@@ -882,7 +864,7 @@ pub fn pointer(state: &mut State, pane: PaneId, phase: Phase, pointer: Pointer) 
                         },
                         to: End {
                             node,
-                            side: Some(nearest_side(area, at)),
+                            side: Some(area.nearest_side(at)),
                             cap: None,
                         },
                     }))
@@ -898,12 +880,19 @@ pub fn pointer(state: &mut State, pane: PaneId, phase: Phase, pointer: Pointer) 
     arranging.gesture = gesture;
     let next = match commit {
         None => Ok(Next::Arrange),
-        Some(Commit::Change(change)) => file.edited.change(&change).map(|_| Next::Arrange),
-        Some(Commit::Edge(edge)) => (file.edited.add_edge(edge)).map(|id| {
-            arranging.picked = Some(Picked::edge(id));
-            Next::Arrange
-        }),
-        Some(Commit::Card(card)) => Ok(Next::Write(Written::Card(file.edited.add_node(card)))),
+        Some(Commit::Change(change)) => file
+            .edited
+            .try_step(|canvas| canvas.apply(&change))
+            .map(|_| Next::Arrange),
+        Some(Commit::Edge(edge)) => {
+            (file.edited.try_step(|canvas| canvas.add_edge(edge))).map(|id| {
+                arranging.picked = Some(Picked::edge(id));
+                Next::Arrange
+            })
+        }
+        Some(Commit::Card(card)) => Ok(Next::Write(Written::Card(
+            file.edited.step(|canvas| canvas.add_node(card)),
+        ))),
         Some(Commit::Write(written)) => Ok(Next::Write(written)),
     };
     tab.doing = doing_after(next, tab_arranging, file, &mut input.mode, notice);
@@ -970,7 +959,7 @@ pub fn command(state: &mut State, command: JsonCanvasCommand) {
             let around = (picked.iter())
                 .flat_map(Picked::nodes)
                 .filter_map(|id| canvas.node(id))
-                .map(|node| surface(node.area))
+                .map(|node| node.area.surface())
                 .reduce(|a, b| a.union(&b));
             arranging.picked = picked;
             match (around, tab.last) {
@@ -983,7 +972,9 @@ pub fn command(state: &mut State, command: JsonCanvasCommand) {
             }
         }
         (JsonCanvasCommand::AddText, picked) => match text_card(tab.view.centre) {
-            Some(card) => Ok(Next::Write(Written::Card(file.edited.add_node(card)))),
+            Some(card) => Ok(Next::Write(Written::Card(
+                file.edited.step(|canvas| canvas.add_node(card)),
+            ))),
             None => {
                 arranging.picked = picked;
                 Err(Notice::JsonCanvasRefused {
@@ -1016,21 +1007,26 @@ pub fn command(state: &mut State, command: JsonCanvasCommand) {
                 })
             }
         },
-        (JsonCanvasCommand::Delete, Some(picked)) => (file.edited.change(&Change::Remove(picked)))
-            .map(|_| Next::Arrange)
-            .map_err(refused),
+        (JsonCanvasCommand::Delete, Some(picked)) => (file
+            .edited
+            .try_step(|canvas| canvas.apply(&Change::Remove(picked))))
+        .map(|_| Next::Arrange)
+        .map_err(refused),
         (JsonCanvasCommand::Recolor(preset), Some(picked)) => {
             let change = Change::Recolor {
                 picked: picked.clone(),
                 color: preset.map(JsonCanvasColor::Preset),
             };
             arranging.picked = Some(picked);
-            (file.edited.change(&change))
+            (file.edited.try_step(|canvas| canvas.apply(&change)))
                 .map(|_| Next::Arrange)
                 .map_err(refused)
         }
         (JsonCanvasCommand::Duplicate, Some(picked)) => {
-            match file.edited.duplicate(&picked, COPY_OFFSET) {
+            match file
+                .edited
+                .try_step(|canvas| canvas.duplicate(&picked, COPY_OFFSET))
+            {
                 Ok(copies) => {
                     let embeds: Vec<(NodeId, Embedded)> = (copies.from.iter())
                         .filter_map(|(copy, from)| {
@@ -1056,11 +1052,11 @@ pub fn command(state: &mut State, command: JsonCanvasCommand) {
                 .reduce(|a, b| {
                     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
                     let (right, bottom) = (a.right().max(b.right()), a.bottom().max(b.bottom()));
-                    area_at(x, y, right - x, bottom - y).unwrap_or(a)
+                    Area::new(x, y, right - x, bottom - y).unwrap_or(a)
                 });
             let group = around.and_then(|around| {
                 let (x, y) = (around.x - GROUP_MARGIN, around.y - GROUP_MARGIN);
-                area_at(
+                Area::new(
                     x,
                     y,
                     around.right() + GROUP_MARGIN - x,
@@ -1069,13 +1065,15 @@ pub fn command(state: &mut State, command: JsonCanvasCommand) {
             });
             match group {
                 Some(area) => {
-                    let id = file.edited.add_node(NewNode {
-                        area,
-                        color: None,
-                        kind: NodeKind::Group {
-                            label: None,
-                            background: None,
-                        },
+                    let id = file.edited.step(|canvas| {
+                        canvas.add_node(NewNode {
+                            area,
+                            color: None,
+                            kind: NodeKind::Group {
+                                label: None,
+                                background: None,
+                            },
+                        })
                     });
                     arranging.picked = Some(Picked::node(id));
                     Ok(Next::Arrange)
@@ -1119,20 +1117,22 @@ pub fn drop_file(
     let file = &mut json_canvases[tab.file];
     let at = tab.view.frame(point.viewport).from_pane.apply(point.at);
     let (width, height) = FILE_CARD;
-    let area = area_at(
+    let area = Area::new(
         snapped(at.x, Snap::Grid),
         snapped(at.y, Snap::Grid),
         width,
         height,
     )
     .ok_or(Notice::FileOutsideProject { path: path.clone() })?;
-    let node = file.edited.add_node(NewNode {
-        area,
-        color: None,
-        kind: NodeKind::File {
-            file: rel.as_str().to_owned(),
-            subpath: None,
-        },
+    let node = file.edited.step(|canvas| {
+        canvas.add_node(NewNode {
+            area,
+            color: None,
+            kind: NodeKind::File {
+                file: rel.as_str().to_owned(),
+                subpath: None,
+            },
+        })
     });
     let (_, ended) = tab.doing.take(file);
     match ended {
@@ -1150,19 +1150,9 @@ pub fn drop_file(
     Ok(())
 }
 
-pub fn area_at(x: i64, y: i64, width: i64, height: i64) -> Option<Area> {
-    let side = |length: i64| u32::try_from(length).ok().and_then(NonZeroU32::new);
-    Some(Area {
-        x,
-        y,
-        width: side(width)?,
-        height: side(height)?,
-    })
-}
-
 fn text_card(centre: Point<Surface>) -> Option<NewNode> {
     let (width, height) = TEXT_CARD;
-    let area = area_at(
+    let area = Area::new(
         snapped(centre.x - width as f32 / 2.0, Snap::Grid),
         snapped(centre.y - height as f32 / 2.0, Snap::Grid),
         width,
@@ -1173,75 +1163,6 @@ fn text_card(centre: Point<Surface>) -> Option<NewNode> {
         color: None,
         kind: NodeKind::Text(String::new()),
     })
-}
-
-pub fn centre(area: Area) -> Point<Surface> {
-    let bounds = surface(area);
-    let (min, max) = (bounds.min(), bounds.max());
-    Point::new((min.x + max.x) / 2.0, (min.y + max.y) / 2.0)
-}
-
-pub fn facing(from: Area, to: Area) -> Side {
-    let (a, b) = (centre(from), centre(to));
-    let (dx, dy) = (b.x - a.x, b.y - a.y);
-    use std::cmp::Ordering::{Equal, Greater, Less};
-    match (
-        dx.abs().total_cmp(&dy.abs()),
-        dx.total_cmp(&0.0),
-        dy.total_cmp(&0.0),
-    ) {
-        (Greater | Equal, Greater | Equal, _) => Side::Right,
-        (Greater | Equal, Less, _) => Side::Left,
-        (Less, _, Greater | Equal) => Side::Bottom,
-        (Less, _, Less) => Side::Top,
-    }
-}
-
-pub fn anchor(area: Area, side: Side) -> (Point<Surface>, Vector<Surface>) {
-    let bounds = surface(area);
-    let (min, max) = (bounds.min(), bounds.max());
-    let middle = centre(area);
-    match side {
-        Side::Top => (Point::new(middle.x, min.y), Vector::new(0.0, -1.0)),
-        Side::Right => (Point::new(max.x, middle.y), Vector::new(1.0, 0.0)),
-        Side::Bottom => (Point::new(middle.x, max.y), Vector::new(0.0, 1.0)),
-        Side::Left => (Point::new(min.x, middle.y), Vector::new(-1.0, 0.0)),
-    }
-}
-
-pub fn nearest_side(area: Area, at: Point<Surface>) -> Side {
-    (SIDES.into_iter())
-        .min_by(|a, b| {
-            let distance = |side: &Side| anchor(area, *side).0.distance(at);
-            distance(a).total_cmp(&distance(b))
-        })
-        .unwrap_or(Side::Top)
-}
-
-pub fn curve(
-    from: Area,
-    from_side: Option<Side>,
-    to: Area,
-    to_side: Option<Side>,
-) -> [Point<Surface>; 4] {
-    let (start, out) = anchor(from, from_side.unwrap_or_else(|| facing(from, to)));
-    let (end, into) = anchor(to, to_side.unwrap_or_else(|| facing(to, from)));
-    let bend = (start.distance(end) * 0.4).clamp(BEND * 0.5, BEND * 3.0);
-    [
-        start,
-        start + Vector::new(out.x * bend, out.y * bend),
-        end + Vector::new(into.x * bend, into.y * bend),
-        end,
-    ]
-}
-
-pub fn along([a, b, c, d]: [Point<Surface>; 4], t: f32) -> Point<Surface> {
-    let s = 1.0 - t;
-    let (wa, wb, wc, wd) = (s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t);
-    Point::new(
-        wa * a.x + wb * b.x + wc * c.x + wd * d.x,
-        wa * a.y + wb * b.y + wc * c.y + wd * d.y,
-    )
 }
 
 pub fn history(
@@ -1324,7 +1245,7 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
                     .filter(|(_, node, version, _)| drafted.get(node) != Some(version))
                     .collect();
                 for (_, node, version, text) in changed {
-                    cards.insert(node.clone(), parse(text.slice(..), &file.path));
+                    cards.insert(node.clone(), parse(text.slice(..), &file.file.path));
                     drafted.insert(node.clone(), *version);
                     parsed += 1;
                 }
@@ -1334,7 +1255,7 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
                     .filter_map(|node| match (&node.kind, file.files.get(&node.id)) {
                         (NodeKind::Text(text), _) => Some((
                             node.id.clone(),
-                            parse(Rope::from(text.as_str()).slice(..), &file.path),
+                            parse(Rope::from(text.as_str()).slice(..), &file.file.path),
                         )),
                         (NodeKind::File { .. }, Some(Embedded::Note { path, text })) => {
                             Some((node.id.clone(), parse(Rope::from(&**text).slice(..), path)))
@@ -1345,7 +1266,7 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
                     .collect();
                 let mut drafted = HashMap::new();
                 for (_, node, version, text) in mine() {
-                    cards.insert(node.clone(), parse(text.slice(..), &file.path));
+                    cards.insert(node.clone(), parse(text.slice(..), &file.file.path));
                     drafted.insert(node.clone(), *version);
                 }
                 file.parsed = Parsed::At {
@@ -1359,7 +1280,7 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
     }
     match parsed {
         0 => {}
-        _ => crate::render::typeset::mark(figures, documents, books, json_canvases, out),
+        _ => crate::render::figures::mark(figures, documents, books, json_canvases, out),
     }
 }
 
@@ -1474,27 +1395,18 @@ pub fn drop_draft(state: &mut State) {
     input.mode = Mode::Normal;
 }
 
-pub fn keep_drafts(
-    layout: &mut crate::view::layout::Layout,
-    json_canvases: &mut JsonCanvasFiles,
-    which: impl Fn(JsonCanvasId) -> bool,
-) -> Result<(), Notice> {
-    let writing = (layout.panes_mut())
-        .flat_map(|(_, pane)| pane.items_mut())
-        .filter_map(|item| match &mut item.tab {
-            Tab::JsonCanvas(tab) => match &mut tab.doing {
-                Doing::Writing(writing) => Some((tab.file, writing)),
-                Doing::Arranging(_) => None,
-            },
-            Tab::Text(_) | Tab::Ink(_) | Tab::Image(_) | Tab::Book(_) => None,
-        })
-        .filter(|(file, _)| which(*file));
-    for (file, writing) in writing {
-        json_canvases[file]
-            .keep(&mut writing.draft, &writing.written)
-            .map_err(|refused| Notice::JsonCanvasRefused {
-                reason: refused.to_string(),
-            })?;
+impl OpenFile for JsonCanvasFile {
+    type Revision = Revision;
+
+    fn file(&self) -> &DiskFile<Revision> {
+        &self.file
     }
-    Ok(())
+
+    fn file_mut(&mut self) -> &mut DiskFile<Revision> {
+        &mut self.file
+    }
+
+    fn revision(&self) -> Revision {
+        self.edited.revision()
+    }
 }

@@ -4,12 +4,12 @@ use hayro::hayro_syntax::object::{Dict, MaybeRef, ObjRef, Object};
 use hayro::hayro_syntax::reader::{Reader, ReaderExt as _};
 use pdf_writer::{Chunk, Ref};
 
-use crate::pdf::Document;
+use reader::pdf::Document;
 
 pub const STARTXREF_SEARCH: usize = 4096;
 pub const PARENT_DEPTH: usize = 64;
 pub const OURS: &[u8] = b"EdtMark";
-pub const BLOB: &[u8] = b"EdtInk";
+
 pub const OUR_BASE: &[u8] = b"EdtBase";
 pub const OUR_SIZE: &[u8] = b"EdtSize";
 
@@ -78,9 +78,9 @@ pub enum ReviseError {
     Unwritten(i32),
 }
 
-impl Document {
-    pub fn revise(&self) -> Result<Revision<'_>, ReviseError> {
-        let bytes: &[u8] = &self.bytes;
+impl<'a> Revision<'a> {
+    pub fn of(document: &'a Document) -> Result<Revision<'a>, ReviseError> {
+        let bytes: &[u8] = &document.bytes;
         let tail = &bytes[bytes.len().saturating_sub(STARTXREF_SEARCH)..];
         let at = (tail.windows(9).rposition(|window| window == b"startxref"))
             .ok_or(ReviseError::NoTrailer)?;
@@ -140,7 +140,7 @@ impl Document {
             section,
         };
         Ok(Revision {
-            document: self,
+            document,
             trailer,
             next: size,
             objects: Vec::new(),
@@ -161,18 +161,18 @@ impl<'a> Revision<'a> {
 
     pub fn catalog(&self) -> Option<Dict<'a>> {
         let root = self.trailer.root;
-        self.document.pdf.xref().get::<Dict<'_>>(root.into())
+        self.document.parsed().xref().get::<Dict<'_>>(root.into())
     }
 
     pub fn page(&self, page: usize) -> Result<(ObjRef, Dict<'a>), ReviseError> {
-        let read = (self.document.pdf.pages().get(page)).ok_or(ReviseError::NoPage(page))?;
+        let read = (self.document.parsed().pages().get(page)).ok_or(ReviseError::NoPage(page))?;
         let dict = read.raw().clone();
         let id = dict.obj_id().ok_or(ReviseError::NoPage(page))?;
         Ok((ObjRef::new(id.obj_number, id.gen_number), dict))
     }
 
     pub fn annotations(&self, page: &Dict<'a>) -> Vec<(Vec<u8>, Owner)> {
-        let xref = self.document.pdf.xref();
+        let xref = self.document.parsed().xref();
         let list = match page.get_raw::<Object<'_>>(b"Annots") {
             Some(MaybeRef::Ref(id)) => {
                 xref.get::<hayro::hayro_syntax::object::Array<'_>>(id.into())

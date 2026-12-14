@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::apply;
 use crate::book::BookTab;
-use crate::drawing::{self, InkTabs, ResumeIn};
+use crate::drawing::{BoardTab, Hand, InkTabs, PagedTab, PdfTab, ResumeIn};
+use crate::file::Opened;
+use crate::file::Target;
 use crate::job::Job;
 use crate::json_canvas::{Arrival, JsonCanvasTab};
 use crate::project::path::{Folder, RelPath};
@@ -19,15 +21,15 @@ use crate::render::document::DocumentScroll;
 use crate::render::document::Placed;
 use crate::render::pages::Locating;
 use crate::sidebar::tree::{self, Dir, Fold, Listing};
-use crate::text::buffer::{BufferId, Saved, Target};
+use crate::text::buffer::{BufferId, Saved};
 use crate::view::layout::{
     Child, CloseError, Flex, InvalidTabs, Item, Layout, LayoutError, Node, Pane, PaneId, Split,
     SplitError, Tabs,
 };
-use crate::view::tab::{Beside, NoMode, Opened, Showing, ShowingMut, Tab, TextTabs};
+use crate::view::tab::{Beside, NoMode, Showing, ShowingMut, Tab, TextTabs};
 use crate::viewer::ImageTab;
 use crate::{Effect, Files, Focus, Sidebar, SidebarWidth, State};
-use ink::doc::LayerIndex;
+use ink::doc::{Drawing, LayerIndex, Layers};
 use model::command::Shown;
 use model::git::Group;
 
@@ -55,18 +57,6 @@ pub enum SessionNode {
         children: Vec<SessionNode>,
         flex: Flex,
     },
-}
-
-enum Restoring {
-    Text(SessionMode, Vec<[usize; 2]>, usize, usize),
-    Reopen(Reopen),
-}
-
-enum Reopen {
-    Drawing(drawing::Saved),
-    Image(SheetView),
-    Book(usize, f32),
-    JsonCanvas(PlaneView),
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -268,32 +258,7 @@ pub fn snapshot(state: &State) -> Session {
                     .iter()
                     .map(|item| SessionItem {
                         path: state.path_of(item.tab.opened()).to_owned(),
-                        view: match &item.tab {
-                            Tab::Text(text) => text_view(text),
-                            Tab::Ink(InkTabs::Paged(tab)) => SessionView::Paged {
-                                layer: tab.hand.layer.0,
-                                sheet: tab.view.into(),
-                            },
-                            Tab::Ink(InkTabs::Pdf(tab)) => SessionView::Pdf {
-                                layer: tab.hand.layer.0,
-                                sheet: tab.view.into(),
-                                mode: tab.mode.resume(),
-                            },
-                            Tab::Ink(InkTabs::Board(tab)) => SessionView::Board {
-                                layer: tab.hand.layer.0,
-                                plane: tab.view.into(),
-                            },
-                            Tab::Image(tab) => SessionView::Image {
-                                sheet: tab.view.into(),
-                            },
-                            Tab::Book(tab) => SessionView::Book {
-                                item: tab.scroll.at().item,
-                                zoom: tab.zoom.get(),
-                            },
-                            Tab::JsonCanvas(tab) => SessionView::JsonCanvas {
-                                plane: tab.view.into(),
-                            },
-                        },
+                        view: SessionView::of(&item.tab),
                     })
                     .collect(),
                 active: tabs.active(),
@@ -400,91 +365,20 @@ pub fn restore(
                 pane,
                 tab: saved_index,
             };
-            let restoring = match view {
+            let (mode, ranges, primary, scroll) = match view {
                 SessionView::Text {
                     mode,
                     ranges,
                     primary,
                     scroll,
-                } => Restoring::Text(mode, ranges, primary, scroll),
-                SessionView::Paged { layer, sheet } => {
-                    Restoring::Reopen(Reopen::Drawing(drawing::Saved::Paged {
-                        layer: LayerIndex(layer),
-                        view: sheet.into(),
-                    }))
-                }
-                SessionView::Pdf { layer, sheet, mode } => {
-                    Restoring::Reopen(Reopen::Drawing(drawing::Saved::Pdf {
-                        layer: LayerIndex(layer),
-                        view: sheet.into(),
-                        mode,
-                    }))
-                }
-                SessionView::Board { layer, plane } => {
-                    Restoring::Reopen(Reopen::Drawing(drawing::Saved::Board {
-                        layer: LayerIndex(layer),
-                        view: plane.into(),
-                    }))
-                }
-                SessionView::Image { sheet } => Restoring::Reopen(Reopen::Image(sheet.into())),
-                SessionView::Book { item, zoom } => Restoring::Reopen(Reopen::Book(item, zoom)),
-                SessionView::JsonCanvas { plane } => {
-                    Restoring::Reopen(Reopen::JsonCanvas(plane.into()))
-                }
-            };
-            let (mode, ranges, primary, scroll) = match restoring {
-                Restoring::Text(mode, ranges, primary, scroll) => (mode, ranges, primary, scroll),
-                Restoring::Reopen(reopen) => {
+                } => (mode, ranges, primary, scroll),
+                view => {
                     match path.is_file() {
                         true => {}
                         false => continue,
                     }
                     let tab = match apply::read_now(state, &path, out) {
-                        Ok(opened) => match (reopen, opened) {
-                            (Reopen::Drawing(saved), opened) => {
-                                drawing::reopen(state, opened, saved)
-                            }
-                            (Reopen::Image(view), Opened::Image(id)) => {
-                                Some(Tab::Image(ImageTab::new(id, view)))
-                            }
-                            (Reopen::JsonCanvas(view), Opened::JsonCanvas(id)) => Some(
-                                Tab::JsonCanvas(JsonCanvasTab::new(id, view, Arrival::AsSaved)),
-                            ),
-                            (Reopen::Book(item, zoom), Opened::Book(id)) => {
-                                let last = state.books[id].flow.flow.roots.len() - 1;
-                                let mut tab = BookTab::new(id, Placed::item(item.min(last)));
-                                tab.zoom = Zoom::clamped(zoom);
-                                Some(Tab::Book(tab))
-                            }
-                            (
-                                Reopen::Image(_),
-                                Opened::Text(_)
-                                | Opened::Paged(_)
-                                | Opened::Board(_)
-                                | Opened::Pdf(_)
-                                | Opened::Book(_)
-                                | Opened::JsonCanvas(_),
-                            )
-                            | (
-                                Reopen::Book(..),
-                                Opened::Text(_)
-                                | Opened::Paged(_)
-                                | Opened::Board(_)
-                                | Opened::Pdf(_)
-                                | Opened::Image(_)
-                                | Opened::JsonCanvas(_),
-                            )
-                            | (
-                                Reopen::JsonCanvas(_),
-                                Opened::Text(_)
-                                | Opened::Paged(_)
-                                | Opened::Board(_)
-                                | Opened::Pdf(_)
-                                | Opened::Image(_)
-                                | Opened::Book(_),
-                            ) => None,
-                        }
-                        .ok_or(wrong_kind)?,
+                        Ok(opened) => view.resume(state, opened).ok_or(wrong_kind)?,
                         Err(notice) => {
                             state.notice = Some(notice);
                             continue;
@@ -656,34 +550,113 @@ fn saved<S>(top: Opening, zoom: Zoom, beside: Beside<S>) -> SessionMode {
     }
 }
 
-fn text_view(text: &TextTabs) -> SessionView {
-    let view = text.text();
-    let mode = match text.showing() {
-        Showing::Source(_) => SessionMode::Source,
-        Showing::Diff(..) => SessionMode::Diff,
-        Showing::Document(_, view, beside) => saved(
-            match view.scroll {
-                DocumentScroll::Line(line) => Opening::Line(line),
-                DocumentScroll::Placed(placed) => Opening::Item(placed.at().item),
+impl SessionView {
+    pub fn of(tab: &Tab) -> SessionView {
+        match tab {
+            Tab::Text(text) => {
+                let view = text.text();
+                let mode = match text.showing() {
+                    Showing::Source(_) => SessionMode::Source,
+                    Showing::Diff(..) => SessionMode::Diff,
+                    Showing::Document(_, view, beside) => saved(
+                        match view.scroll {
+                            DocumentScroll::Line(line) => Opening::Line(line),
+                            DocumentScroll::Placed(placed) => Opening::Item(placed.at().item),
+                        },
+                        view.zoom,
+                        beside,
+                    ),
+                    Showing::Pages(_, view, beside, _) => saved(
+                        match view.locating {
+                            Locating::Line(line) => Opening::Line(line),
+                            Locating::Settled => Opening::Item(view.view.centre.page.0),
+                        },
+                        view.view.zoom,
+                        beside,
+                    ),
+                };
+                SessionView::Text {
+                    mode,
+                    ranges: (view.selection.ranges().iter())
+                        .map(|range| [range.anchor, range.head])
+                        .collect(),
+                    primary: view.selection.primary_index(),
+                    scroll: view.scroll.anchor,
+                }
+            }
+            Tab::Ink(InkTabs::Paged(tab)) => SessionView::Paged {
+                layer: tab.hand.layer.0,
+                sheet: tab.view.into(),
             },
-            view.zoom,
-            beside,
-        ),
-        Showing::Pages(_, view, beside, _) => saved(
-            match view.locating {
-                Locating::Line(line) => Opening::Line(line),
-                Locating::Settled => Opening::Item(view.view.centre.page.0),
+            Tab::Ink(InkTabs::Pdf(tab)) => SessionView::Pdf {
+                layer: tab.hand.layer.0,
+                sheet: tab.view.into(),
+                mode: tab.mode.resume(),
             },
-            view.view.zoom,
-            beside,
-        ),
-    };
-    SessionView::Text {
-        mode,
-        ranges: (view.selection.ranges().iter())
-            .map(|range| [range.anchor, range.head])
-            .collect(),
-        primary: view.selection.primary_index(),
-        scroll: view.scroll.anchor,
+            Tab::Ink(InkTabs::Board(tab)) => SessionView::Board {
+                layer: tab.hand.layer.0,
+                plane: tab.view.into(),
+            },
+            Tab::Image(tab) => SessionView::Image {
+                sheet: tab.view.into(),
+            },
+            Tab::Book(tab) => SessionView::Book {
+                item: tab.scroll.at().item,
+                zoom: tab.zoom.get(),
+            },
+            Tab::JsonCanvas(tab) => SessionView::JsonCanvas {
+                plane: tab.view.into(),
+            },
+        }
+    }
+
+    // The tab this view was saved from, or `None` once its file is another kind.
+    fn resume(self, state: &State, opened: Opened) -> Option<Tab> {
+        let kept = |layers: &Layers, layer: usize| match layers.get(LayerIndex(layer)) {
+            Some(_) => LayerIndex(layer),
+            None => LayerIndex(0),
+        };
+        Some(match (self, opened) {
+            (SessionView::Paged { layer, sheet }, Opened::Paged(id)) => {
+                let hand = Hand::new(
+                    &state.ink,
+                    kept(state.pageds[id].edited.get().layers(), layer),
+                );
+                Tab::Ink(InkTabs::Paged(PagedTab::new(id, sheet.into(), hand)))
+            }
+            (SessionView::Board { layer, plane }, Opened::Board(id)) => {
+                let hand = Hand::new(
+                    &state.ink,
+                    kept(state.boards[id].edited.get().layers(), layer),
+                );
+                Tab::Ink(InkTabs::Board(BoardTab::new(id, plane.into(), hand)))
+            }
+            (SessionView::Pdf { layer, sheet, mode }, Opened::Pdf(id)) => {
+                let hand = Hand::new(
+                    &state.ink,
+                    kept(state.pdfs[id].ink.edited.get().layers(), layer),
+                );
+                Tab::Ink(InkTabs::Pdf(PdfTab::new(
+                    id,
+                    sheet.into(),
+                    hand,
+                    mode.mode(),
+                )))
+            }
+            (SessionView::Image { sheet }, Opened::Image(id)) => {
+                Tab::Image(ImageTab::new(id, sheet.into()))
+            }
+            (SessionView::JsonCanvas { plane }, Opened::JsonCanvas(id)) => {
+                Tab::JsonCanvas(JsonCanvasTab::new(id, plane.into(), Arrival::AsSaved))
+            }
+            (SessionView::Book { item, zoom }, Opened::Book(id)) => {
+                let last = state.books[id].flow.flow.roots.len() - 1;
+                let mut tab = BookTab::new(id, Placed::item(item.min(last)));
+                tab.zoom = Zoom::clamped(zoom);
+                Tab::Book(tab)
+            }
+            // Every other pairing is a file that changed kind since the session was saved.
+            _ => return None,
+        })
     }
 }

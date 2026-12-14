@@ -1,6 +1,3 @@
-use std::path::PathBuf;
-use std::time::SystemTime;
-
 use helix_core::history::{self, History, UndoKind};
 use helix_core::indent::{IndentStyle, auto_detect_indent_style};
 use helix_core::syntax::config::LanguageConfiguration;
@@ -12,50 +9,23 @@ use helix_core::{
 use model::notice::Notice;
 use slotmap::new_key_type;
 
+use crate::file::{DiskFile, OpenFile};
 use crate::git::conflict::{self, Conflicts};
 use crate::git::diff::Diff;
-use crate::git::navigate::Edge;
 use crate::project::path::TextKind;
-use crate::view::layout::PaneId;
-use crate::view::panes::Arrive;
-use model::config::OpenAs;
 
 new_key_type! {
     pub struct BufferId;
-    pub struct ReadId;
 }
 
 const DEFAULT_TAB_WIDTH: usize = 4;
 const DEFAULT_TEXT_WIDTH: usize = 80;
 
 pub struct Buffer {
-    pub path: PathBuf,
+    pub file: DiskFile<usize>,
     pub kind: TextKind,
     pub doc: TextDoc,
-    pub disk: Disk,
     pub diff: Diff,
-}
-
-pub struct Read {
-    pub path: PathBuf,
-    pub waiting: SmallVec<[Waiter; 1]>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Waiter {
-    pub pane: PaneId,
-    pub arrive: Arrive,
-    pub open: OpenAs,
-    pub to: Option<Target>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Target {
-    Position(Position),
-    Hunk(Edge),
-    Heading(String),
-    Saved(Saved),
-    Reader(crate::reading::Landing),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,27 +55,11 @@ impl Saved {
     }
 }
 
-// Zero-based line and character column.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Position {
-    pub line: usize,
-    pub column: usize,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Disk {
-    Synced { mtime: SystemTime },
-    New,
-    ChangedExternally { mtime: SystemTime },
-    Deleted,
-}
-
 pub struct TextDoc {
     pub text: Rope,
     pub version: u64,
     pub history: History,
     pub uncommitted: Uncommitted,
-    pub saved_revision: usize,
     pub line_ending: LineEnding,
     pub highlight: Highlight,
     pub indent_style: IndentStyle,
@@ -208,7 +162,6 @@ impl TextDoc {
             version: 0,
             history: History::default(),
             uncommitted: Uncommitted::Clean,
-            saved_revision: 0,
             highlight: Highlight::Plain,
             conflicts: Conflicts::EMPTY,
         }
@@ -250,16 +203,8 @@ impl TextDoc {
             version: 0,
             history: History::default(),
             uncommitted: Uncommitted::Clean,
-            saved_revision: 0,
             highlight,
             conflicts,
-        }
-    }
-
-    pub fn is_modified(&self) -> bool {
-        match self.uncommitted {
-            Uncommitted::Pending { .. } => true,
-            Uncommitted::Clean => self.history.current_revision() != self.saved_revision,
         }
     }
 
@@ -363,4 +308,27 @@ pub enum HistoryStep {
     Redo,
     Earlier,
     Later,
+}
+
+impl OpenFile for Buffer {
+    type Revision = usize;
+
+    fn file(&self) -> &DiskFile<usize> {
+        &self.file
+    }
+
+    fn file_mut(&mut self) -> &mut DiskFile<usize> {
+        &mut self.file
+    }
+
+    fn revision(&self) -> usize {
+        self.doc.history.current_revision()
+    }
+
+    fn is_modified(&self) -> bool {
+        match self.doc.uncommitted {
+            Uncommitted::Pending { .. } => true,
+            Uncommitted::Clean => !self.file.is_saved(self.revision()),
+        }
+    }
 }

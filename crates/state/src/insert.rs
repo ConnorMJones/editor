@@ -88,7 +88,7 @@ pub fn into_focused(state: &State, at: Option<PanePoint>) -> Result<ImageInto, N
                     centre: tab.view.centre.at,
                 },
                 Some(PanePoint { at, viewport }) => {
-                    let paged = state.pageds[file].edited.drawing();
+                    let paged = state.pageds[file].edited.get();
                     let landed = frame::paged(paged, &tab.view, viewport)
                         .land::<Paged>(at, tab.hand.layer)
                         .ok_or(Notice::OffThePages)?;
@@ -106,7 +106,7 @@ pub fn into_focused(state: &State, at: Option<PanePoint>) -> Result<ImageInto, N
             let centre = match at {
                 None => tab.view.centre,
                 Some(PanePoint { at, viewport }) => {
-                    let board = state.boards[file].edited.drawing();
+                    let board = state.boards[file].edited.get();
                     let landed = frame::board(board, &tab.view, viewport)
                         .land::<Board>(at, tab.hand.layer)
                         .ok_or(Notice::OffThePages)?;
@@ -123,7 +123,7 @@ pub fn into_focused(state: &State, at: Option<PanePoint>) -> Result<ImageInto, N
             let buffer = &state.buffers[text.text().buffer()];
             match buffer.kind {
                 TextKind::Markdown => Ok(ImageInto::Note {
-                    dir: (buffer.path.parent())
+                    dir: (buffer.file.path.parent())
                         .unwrap_or(state.project.root.path())
                         .to_owned(),
                 }),

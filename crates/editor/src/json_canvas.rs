@@ -4,13 +4,14 @@ use gpui::{
     Stateful, canvas, div, point, prelude::*, px,
 };
 use jsoncanvas::{Area, Cap, JsonCanvasColor, Labelled, Node, NodeKind, Preset};
+use jsoncanvas::{SIDES, along, curve};
 use model::color::Base16;
 use model::command::JsonCanvasCommand;
 use model::geom::{Point, Surface};
 use slotmap::Key as _;
 use state::json_canvas::{
     Adding, Doing, Embedded, GRID, Gesture, JsonCanvasFile, JsonCanvasId, Phase, Place, Pointer,
-    SIDES, Snap, Written, along, anchor, curve, surface,
+    Snap, Written,
 };
 use state::reading::Taps;
 use state::view::draws::Part;
@@ -21,7 +22,7 @@ use crate::fonts::{Fonts, hsla};
 use crate::pictures::picture_canvas;
 use crate::rendered::document::{self, NoteKey, Tints};
 use crate::text::{TextElement, TextSize};
-use crate::workspace::{Drag, Workspace};
+use crate::workspace::{Drag, Menu, Workspace};
 use crate::{drawing, pane_space};
 
 const LEAST_DETAIL: f32 = 0.3;
@@ -116,7 +117,7 @@ pub fn body(this: &Workspace, pane: PaneId, cx: &mut Context<Workspace>) -> Div 
     let backdrop = canvas(
         {
             move |bounds, window, cx| {
-                (workspace.read(cx).areas.drawings.borrow_mut()).insert(pane, bounds);
+                (workspace.read(cx).areas.surfaces.borrow_mut()).insert(pane, bounds);
                 match pane_space::viewport(bounds) {
                     Some(viewport) => {
                         pane_space::report_measure(&workspace, pane, viewport, last, window, cx)
@@ -385,7 +386,7 @@ pub fn body(this: &Workspace, pane: PaneId, cx: &mut Context<Workspace>) -> Div 
         .flat_map(|picked| picked.nodes())
         .filter_map(area_of)
         .collect();
-    let around = (picked.iter().copied().map(surface)).reduce(|a, b| a.union(&b));
+    let around = (picked.iter().copied().map(Area::surface)).reduce(|a, b| a.union(&b));
     let boxing = match gesture {
         Some(Gesture::Boxing { from, to, .. }) => Some([*from, *to]),
         Some(
@@ -398,7 +399,7 @@ pub fn body(this: &Workspace, pane: PaneId, cx: &mut Context<Workspace>) -> Div 
         | None => None,
     };
     let connecting = match gesture {
-        Some(Gesture::Connecting { side, area, to, .. }) => Some((anchor(*area, *side).0, *to)),
+        Some(Gesture::Connecting { side, area, to, .. }) => Some((area.anchor(*side).0, *to)),
         Some(
             Gesture::Idle
             | Gesture::Pressed { .. }
@@ -434,7 +435,7 @@ pub fn body(this: &Workspace, pane: PaneId, cx: &mut Context<Workspace>) -> Div 
                         .corner_radii(px(CORNER * frame.scale)),
                 );
                 for side in SIDES {
-                    let at = on_screen(anchor(*area, side).0);
+                    let at = on_screen(area.anchor(side).0);
                     let dot = px(HANDLE);
                     window.paint_quad(
                         gpui::fill(
@@ -759,7 +760,7 @@ impl Cards<'_> {
 }
 
 fn corners(area: Area) -> [Point<Surface>; 2] {
-    let bounds = surface(area);
+    let bounds = area.surface();
     [bounds.min(), bounds.max()]
 }
 
@@ -772,7 +773,7 @@ fn pointing(
     modifiers: Modifiers,
     cx: &mut Context<Workspace>,
 ) {
-    let Some((at, viewport)) = drawing::on_pane(this, pane, position) else {
+    let Some((at, viewport)) = pane_space::on_pane(this, pane, position) else {
         return;
     };
     let pointer = Pointer {
@@ -832,10 +833,12 @@ fn toolbar(
                     Icon::Edit => Some(JsonCanvasCommand::Write),
                     Icon::Colour => None,
                 };
-                this.colour_menu = match (command, this.colour_menu) {
+                this.menu = match (command, &this.menu) {
                     (Some(_), _) => None,
-                    (None, Some(open)) if open == pane => None,
-                    (None, Some(_) | None) => Some(pane),
+                    (None, Some(Menu::Colour(open))) if *open == pane => None,
+                    (None, Some(Menu::Colour(_) | Menu::Tree(_)) | None) => {
+                        Some(Menu::Colour(pane))
+                    }
                 };
                 match command {
                     Some(command) => state::json_canvas::command(&mut this.state, command),
@@ -847,9 +850,9 @@ fn toolbar(
             .child(icon_shape(icon, text))
     };
     let buttons: Vec<Stateful<Div>> = icons.iter().map(|icon| button(*icon, cx)).collect();
-    let swatches = match this.colour_menu {
-        Some(open) if open == pane => Some(()),
-        Some(_) | None => None,
+    let swatches = match &this.menu {
+        Some(Menu::Colour(open)) if *open == pane => Some(()),
+        Some(Menu::Colour(_) | Menu::Tree(_)) | None => None,
     }
     .map(|()| {
         let presets = [
@@ -880,7 +883,7 @@ fn toolbar(
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.colour_menu = None;
+                        this.menu = None;
                         state::json_canvas::command(
                             &mut this.state,
                             JsonCanvasCommand::Recolor(preset),

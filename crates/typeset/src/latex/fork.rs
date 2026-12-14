@@ -35,6 +35,7 @@ pub const SOCKET_PATH_LIMIT: usize = 108;
 static SESSIONS: AtomicU64 = AtomicU64::new(0);
 
 pub struct Session {
+    pub number: u64,
     events: Receiver<Event>,
     held: Vec<Held>, // private: each entry is a frozen process that is alive. Only `Session` adds or removes them.
     pids: HashMap<usize, i32>, // private: it names the processes `Drop` must stop.
@@ -289,35 +290,44 @@ impl Session {
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).map_err(io(&socket))?;
         let (sender, events) = mpsc::channel();
-        std::thread::spawn(move || {
-            for (index, stream) in listener.incoming().flatten().enumerate() {
-                let reader = match stream.try_clone() {
-                    Ok(reader) => reader,
-                    Err(_) => continue,
-                };
-                match sender.send(Event::Connected(index, stream)) {
-                    Ok(()) => {}
-                    Err(_) => return,
-                }
-                let sender = sender.clone();
-                std::thread::spawn(move || {
-                    for line in BufReader::new(reader).lines() {
-                        let line = match line {
-                            Ok(line) => line,
-                            Err(_) => break,
-                        };
-                        match serde_json::from_str::<Report>(&line) {
-                            Ok(report) => match sender.send(Event::Report(index, report)) {
-                                Ok(()) => {}
-                                Err(_) => return,
-                            },
-                            Err(error) => tracing::warn!(%error, line, "an unreadable fork report"),
-                        }
+        let named = move || std::thread::Builder::new().name(format!("texfork-{session}"));
+        named()
+            .spawn(move || {
+                for (index, stream) in listener.incoming().flatten().enumerate() {
+                    let reader = match stream.try_clone() {
+                        Ok(reader) => reader,
+                        Err(_) => continue,
+                    };
+                    match sender.send(Event::Connected(index, stream)) {
+                        Ok(()) => {}
+                        Err(_) => return,
                     }
-                    let _ = sender.send(Event::Closed(index));
-                });
-            }
-        });
+                    let sender = sender.clone();
+                    let reading = named().spawn(move || {
+                        for line in BufReader::new(reader).lines() {
+                            let line = match line {
+                                Ok(line) => line,
+                                Err(_) => break,
+                            };
+                            match serde_json::from_str::<Report>(&line) {
+                                Ok(report) => match sender.send(Event::Report(index, report)) {
+                                    Ok(()) => {}
+                                    Err(_) => return,
+                                },
+                                Err(error) => {
+                                    tracing::warn!(%error, line, "an unreadable fork report")
+                                }
+                            }
+                        }
+                        let _ = sender.send(Event::Closed(index));
+                    });
+                    match reading {
+                        Ok(_) => {}
+                        Err(error) => tracing::warn!(%error, "a fork connection has no reader"),
+                    }
+                }
+            })
+            .map_err(io(&socket))?;
         let input = format!(
             "\\def\\edtforkdir{{{}}}\\input{{{}}}\\input{{{}}}\\input{{{}}}",
             out.display(),
@@ -379,6 +389,7 @@ impl Session {
         let began = Instant::now();
         let root = command.spawn().map_err(io(start.programs.dir()))?;
         let mut session = Session {
+            number: session,
             events,
             held: Vec::with_capacity(BUDGET),
             pids: HashMap::new(),

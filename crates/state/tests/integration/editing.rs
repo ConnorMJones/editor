@@ -1,7 +1,7 @@
 use std::fs;
 
 use model::notice::Notice;
-use state::text::buffer::Disk;
+use state::file::Disk;
 
 use crate::harness::Harness;
 
@@ -12,14 +12,14 @@ fn edit_and_save_all_writes_disk() {
     let mut h = Harness::new(dir.path());
 
     h.keys(":o a.txt<ret>");
-    assert!(!h.doc().is_modified());
+    assert!(!h.modified());
 
     h.keys("ihello <esc>");
     assert_eq!(h.doc().text.to_string(), "hello world\n");
-    assert!(h.doc().is_modified());
+    assert!(h.modified());
 
     h.keys("<C-k><C-s>");
-    assert!(!h.doc().is_modified());
+    assert!(!h.modified());
     assert_eq!(
         fs::read_to_string(dir.path().join("a.txt")).unwrap(),
         "hello world\n"
@@ -32,7 +32,10 @@ fn save_all_in_insert_mode_keeps_editing() {
     let mut h = Harness::new(dir.path());
 
     h.keys(":o new.txt<ret>");
-    assert_eq!(h.state.buffers.values().next().unwrap().disk, Disk::New);
+    assert_eq!(
+        h.state.buffers.values().next().unwrap().file.disk,
+        Disk::New
+    );
 
     h.keys("iab<C-k><C-s>c<esc>");
     assert_eq!(
@@ -40,9 +43,9 @@ fn save_all_in_insert_mode_keeps_editing() {
         "ab"
     );
     assert_eq!(h.doc().text.to_string(), "abc");
-    assert!(h.doc().is_modified());
+    assert!(h.modified());
     assert!(matches!(
-        h.state.buffers.values().next().unwrap().disk,
+        h.state.buffers.values().next().unwrap().file.disk,
         Disk::Synced { .. }
     ));
 }
@@ -57,10 +60,10 @@ fn undo_redo_tracks_modified() {
     assert_eq!(h.doc().text.to_string(), "abx");
     h.keys("u");
     assert_eq!(h.doc().text.to_string(), "x");
-    assert!(!h.doc().is_modified());
+    assert!(!h.modified());
     h.keys("U");
     assert_eq!(h.doc().text.to_string(), "abx");
-    assert!(h.doc().is_modified());
+    assert!(h.modified());
 }
 
 #[test]

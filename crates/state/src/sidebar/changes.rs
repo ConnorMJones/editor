@@ -1,4 +1,6 @@
 //! The Changes sidebar: grouped rows of the repository's changes.
+use crate::sidebar::Pick;
+use crate::view::panes::Click;
 
 use std::path::PathBuf;
 
@@ -293,4 +295,71 @@ pub fn list(state: &mut State, command: ChangesCommand, out: &mut Vec<Effect>) {
             None,
         ) => state.notice = Some(Notice::NoChangedFiles),
     }
+}
+
+pub fn click_changes(
+    state: &mut State,
+    row: usize,
+    click: Click,
+    pick: Pick,
+    out: &mut Vec<Effect>,
+) {
+    let changes = state.project.git.changes();
+    let folds = &state.changes.folds;
+    state.sidebar = Sidebar::Changes(Focus::Sidebar);
+    match (rows(changes, folds).nth(row), pick) {
+        (Some(ListRow::Header { .. }), _) => {
+            state.changes.cursor = cursor_at(changes, folds, row);
+            list(state, ChangesCommand::Open, out);
+        }
+        (Some(ListRow::Entry(index)), Pick::Only) => {
+            let open = match click {
+                Click::Single => OpenAs::Preview,
+                Click::Double => OpenAs::Permanent,
+            };
+            state.changes.selected.clear();
+            open_entry(state, index, open, out);
+        }
+        (Some(ListRow::Entry(index)), Pick::Toggle) => {
+            let key = EntryKey::of(&changes[index]);
+            let list = &mut state.changes;
+            match (&list.cursor, list.selected.as_slice()) {
+                (Some(ListCursor::Entry { group, path }), []) => list.selected.push(EntryKey {
+                    group: *group,
+                    path: path.clone(),
+                }),
+                (Some(_) | None, _) => {}
+            }
+            match list.selected.iter().position(|picked| *picked == key) {
+                Some(at) => drop(list.selected.remove(at)),
+                None => list.selected.push(key),
+            }
+            list.cursor = Some(ListCursor::on(&changes[index]));
+        }
+        (Some(ListRow::Entry(_)), Pick::Extend) => {
+            let anchor = cursor_row(changes, folds, state.changes.cursor.as_ref());
+            let from = anchor.unwrap_or(row);
+            let selected = rows(changes, folds)
+                .skip(from.min(row))
+                .take(from.abs_diff(row) + 1)
+                .filter_map(|list_row| match list_row {
+                    ListRow::Entry(index) => Some(EntryKey::of(&changes[index])),
+                    ListRow::Header { .. } => None,
+                })
+                .collect();
+            state.changes.selected = selected;
+        }
+        (None, _) => {}
+    }
+}
+
+pub fn changes_action(
+    state: &mut State,
+    row: usize,
+    command: ChangesCommand,
+    out: &mut Vec<Effect>,
+) {
+    let changes = state.project.git.changes();
+    state.changes.cursor = cursor_at(changes, &state.changes.folds, row);
+    list(state, command, out);
 }

@@ -11,7 +11,7 @@ use crate::view::tab::{Showing, Tab};
 use crate::view::text_view::Scroll;
 use helix_core::Selection;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
     Text,
     Head,

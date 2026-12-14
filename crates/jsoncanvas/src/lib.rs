@@ -7,11 +7,11 @@ use model::color::Rgb;
 use serde_json::{Map, Value};
 
 mod edit;
+mod shape;
 
-pub use edit::{
-    Change, ChangeError, Copies, Edited, HistoryError, KEPT, Labelled, NewEdge, NewNode, Offset,
-    Picked, Revision,
-};
+pub use shape::{BEND, SIDES, along, curve};
+
+pub use edit::{Change, ChangeError, Copies, Labelled, NewEdge, NewNode, Offset, Picked};
 
 pub type Fields = Map<String, Value>;
 

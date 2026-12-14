@@ -6,10 +6,10 @@ use library::{Annotation, Notebook, Part, Texts};
 use model::notice::Notice;
 
 use crate::apply::map_views;
+use crate::file::Opened;
 use crate::job::Job;
 use crate::reading::ReaderId;
 use crate::view::layout::TabLayout;
-use crate::view::tab::Opened;
 use crate::{Effect, State};
 
 pub const START: &str = "<!-- edt:annotations -->";
@@ -147,7 +147,7 @@ pub fn export(state: &mut State, file: ReaderId, out: &mut Vec<Effect>) {
                 .collect();
             chapters.sort_unstable();
             (
-                pdf.ink.path.clone(),
+                pdf.ink.file.path.to_path_buf(),
                 about.title,
                 about.authors,
                 Places::Pages { chapters },
@@ -173,7 +173,7 @@ pub fn export(state: &mut State, file: ReaderId, out: &mut Vec<Effect>) {
             starts.sort_unstable();
             starts.dedup();
             (
-                book.path.to_path_buf(),
+                book.file.path.to_path_buf(),
                 Some(book.title.clone()),
                 book.authors.clone(),
                 Places::Chapters {
@@ -213,7 +213,7 @@ pub fn export(state: &mut State, file: ReaderId, out: &mut Vec<Effect>) {
     );
     let note = document.with_extension("md");
     let open = (state.buffers.iter())
-        .find(|(_, buffer)| buffer.path == note)
+        .find(|(_, buffer)| *buffer.file.path == note)
         .map(|(id, _)| id);
     match open {
         Some(buffer) => {

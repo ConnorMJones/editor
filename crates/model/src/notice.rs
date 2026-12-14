@@ -2,6 +2,7 @@ use std::io;
 use std::path::PathBuf;
 
 use crate::command::ExportAs;
+use crate::key::Key;
 use crate::typeset::{Diagnostic, SourceFile};
 
 /// Status-line feedback produced by commands and finished jobs.
@@ -51,7 +52,9 @@ pub enum Notice {
     NotReading,
     NotWriting,
     NothingToExport,
-    NotMarkingUp,
+    NotMarkingUp {
+        keys: &'static [Key],
+    },
     NoHits {
         query: String,
     },
@@ -289,7 +292,15 @@ impl std::fmt::Display for Notice {
             Notice::NotReading => f.write_str("only a PDF or a book is read"),
             Notice::NotWriting => f.write_str("no comment is being written"),
             Notice::NothingToExport => f.write_str("no highlights or bookmarks to export"),
-            Notice::NotMarkingUp => f.write_str("space tab or space d marks the PDF up"),
+            Notice::NotMarkingUp { keys: [] } => {
+                f.write_str("the PDF is being read, not marked up")
+            }
+            Notice::NotMarkingUp { keys } => {
+                for key in *keys {
+                    write!(f, "{key} ")?;
+                }
+                f.write_str("marks the PDF up")
+            }
             Notice::NotADrawing => f.write_str("not a drawing"),
             Notice::NoImagesHere => f.write_str("images go into drawings and notes"),
             Notice::OffThePages => f.write_str("drop images onto a page"),

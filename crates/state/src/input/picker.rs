@@ -1,6 +1,33 @@
+use crate::apply::apply;
+use crate::drawing::InkTabs;
+use crate::file::Opened;
+use crate::file::Target;
+use crate::insert;
+use crate::insert::ImageFrom;
+use crate::job::Job;
+use crate::project::Project;
+use crate::project::backlinks;
+use crate::project::backlinks::Build;
+use crate::project::files::FileIndex;
+use crate::project::files::Indexed;
+use crate::project::path::TextKind;
+use crate::reading::Landing;
+use crate::reading::Notes;
+use crate::reading::Reader;
+use crate::reading::Viewing;
+use crate::view::layout::Pane;
+use crate::view::layout::TabPane;
+use crate::view::layout::Tick;
+use crate::view::panes::Arrive;
+use crate::view::panes::focus_editor;
+use crate::view::panes::show;
+use crate::view::tab::Tab;
+use model::config::OpenAs;
+use model::typeset::LineColumn;
 use std::cmp::Reverse;
 use std::io;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -506,7 +533,7 @@ pub fn grepped(
         },
         Overlay::None | Overlay::Prompt(_) | Overlay::Confirm(_) => {}
     }
-    crate::view::panes::request_preview(state, out);
+    request_preview(state, out);
 }
 
 pub fn annotations_found(
@@ -586,4 +613,411 @@ pub fn images(files: &[RelPath]) -> Vec<RelPath> {
         .filter(|file| Encoding::of_path(std::path::Path::new(file.as_str())).is_some())
         .cloned()
         .collect()
+}
+
+pub fn command(state: &mut State, command: PickerCommand, out: &mut Vec<Effect>) {
+    let State {
+        overlay,
+        matcher,
+        grep,
+        project,
+        library,
+        ..
+    } = state;
+    match (command, overlay) {
+        (PickerCommand::Open(kind), _) => {
+            let items = match kind {
+                PickerKind::Files => Items::Files(match &state.project.index {
+                    FileIndex::Ready(Indexed { files, .. }) => files.clone(),
+                    FileIndex::Loading { .. } => Arc::new(Vec::new()),
+                }),
+                PickerKind::Buffers => {
+                    let mut recent: Vec<(Tick, BufferId)> = state
+                        .buffers
+                        .keys()
+                        .map(|id| {
+                            let used = (state.layout.panes().values())
+                                .flat_map(Pane::items)
+                                .filter(|item| item.tab.opened() == Opened::Text(id))
+                                .map(|item| item.used)
+                                .max()
+                                .unwrap_or_default();
+                            (used, id)
+                        })
+                        .collect();
+                    recent.sort_unstable_by_key(|&(used, _)| std::cmp::Reverse(used));
+                    Items::Buffers(
+                        recent
+                            .into_iter()
+                            .map(|(_, id)| {
+                                (id, state.project.root.label(&state.buffers[id].file.path))
+                            })
+                            .collect(),
+                    )
+                }
+                PickerKind::Images => Items::Images(match &state.project.index {
+                    FileIndex::Ready(Indexed { files, .. }) => images(files),
+                    FileIndex::Loading { .. } => Vec::new(),
+                }),
+                PickerKind::Grep => Items::Grep(Grep {
+                    generation: state.grep.load(Ordering::Relaxed),
+                    search: Search::Idle,
+                    hits: Vec::new(),
+                }),
+                PickerKind::Commands => Items::Commands,
+                PickerKind::Outline => {
+                    let entries: Vec<OutlineEntry> = match state.layout.focused().active() {
+                        Some(Tab::Ink(InkTabs::Pdf(tab))) => {
+                            (state.pdfs[tab.file()].document().outline().into_iter())
+                                .map(|heading| OutlineEntry {
+                                    title: heading.title,
+                                    depth: heading.depth,
+                                    at: heading.page.map(|page| library::Place {
+                                        part: library::Part(page),
+                                        char: 0,
+                                    }),
+                                })
+                                .collect()
+                        }
+                        Some(Tab::Book(tab)) => {
+                            let book = &state.books[tab.file()];
+                            (book.contents.iter())
+                                .map(|entry| OutlineEntry {
+                                    title: entry.title.clone(),
+                                    depth: entry.depth,
+                                    at: Some(book.flow.place_of(book.flow.item(&entry.at))),
+                                })
+                                .collect()
+                        }
+                        Some(Tab::Ink(_) | Tab::Text(_) | Tab::Image(_) | Tab::JsonCanvas(_))
+                        | None => {
+                            return state.notice = Some(Notice::NotReading);
+                        }
+                    };
+                    let file = (state.layout.focused().active()).and_then(ReaderId::of);
+                    match (file, entries.as_slice()) {
+                        (Some(file), [_, ..]) => Items::Outline(Outline { file, entries }),
+                        (Some(_), []) | (None, _) => {
+                            return state.notice = Some(Notice::NoOutline);
+                        }
+                    }
+                }
+                PickerKind::Notebook => {
+                    let Some(file) = (state.layout.focused().active()).and_then(ReaderId::of)
+                    else {
+                        return state.notice = Some(Notice::NotReading);
+                    };
+                    let notes = file.notes(&state.pdfs, &state.books);
+                    let listed = match notes.ok_or(Notice::NotReading).and_then(Notes::listed) {
+                        Ok(listed) => listed,
+                        Err(refused) => return state.notice = Some(refused),
+                    };
+                    let entries: Vec<_> = (listed.notebook.in_reading_order().into_iter())
+                        .map(|annotation| {
+                            let label = label(&annotation, file.kind());
+                            (annotation, label)
+                        })
+                        .collect();
+                    match entries.as_slice() {
+                        [] => return state.notice = Some(Notice::NoAnnotations),
+                        [_, ..] => Items::Notebook(Notebook { file, entries }),
+                    }
+                }
+                PickerKind::Annotations => Items::Annotations(AnnotationSearch {
+                    search: Search::Idle,
+                    hits: Vec::new(),
+                }),
+                PickerKind::Backlinks => {
+                    let Some(buffer) = (state.layout.focused().active_text())
+                        .map(|view| &state.buffers[view.buffer()])
+                    else {
+                        return state.notice = Some(Notice::NoBuffer);
+                    };
+                    let path = buffer.file.path.to_path_buf();
+                    let note = match (buffer.kind, RelPath::new(state.project.root.path(), &path)) {
+                        (TextKind::Markdown, Ok(note)) => note,
+                        (
+                            TextKind::Markdown | TextKind::Typst | TextKind::Latex | TextKind::Code,
+                            _,
+                        ) => {
+                            return state.notice = Some(Notice::NotANote { path });
+                        }
+                    };
+                    backlinks::ensure(state, out);
+                    let State {
+                        project: Project { index, root, .. },
+                        buffers,
+                        documents,
+                        ..
+                    } = state;
+                    let (search, hits) = match index {
+                        FileIndex::Ready(indexed) => {
+                            backlinks::sync_buffers(
+                                &mut indexed.backlinks,
+                                root.path(),
+                                buffers,
+                                documents,
+                                out,
+                            );
+                            match indexed.backlinks.build {
+                                Build::Ready => (Search::Done, backlinks::hits(indexed, &note)),
+                                Build::Unbuilt | Build::Building { .. } => {
+                                    (Search::Running, Vec::new())
+                                }
+                            }
+                        }
+                        FileIndex::Loading { .. } => (Search::Running, Vec::new()),
+                    };
+                    Items::Backlinks(Referrers { note, search, hits })
+                }
+            };
+            state.overlay = Overlay::Picker(Picker::new(items));
+        }
+        (PickerCommand::Cancel, overlay) => *overlay = Overlay::None,
+        (PickerCommand::Submit, overlay) => match std::mem::replace(overlay, Overlay::None) {
+            Overlay::Picker(picker) => submit(state, picker, out),
+            overlay @ (Overlay::None | Overlay::Prompt(_) | Overlay::Confirm(_)) => {
+                state.overlay = overlay
+            }
+        },
+        (PickerCommand::Insert(c), Overlay::Picker(picker)) => edit_query(
+            picker,
+            matcher,
+            grep,
+            project,
+            library,
+            |query| query.push(c),
+            out,
+        ),
+        (PickerCommand::Backspace, Overlay::Picker(picker)) => edit_query(
+            picker,
+            matcher,
+            grep,
+            project,
+            library,
+            |query| {
+                query.pop();
+            },
+            out,
+        ),
+        (PickerCommand::Next, Overlay::Picker(picker)) => move_cursor(picker, Cycle::Next),
+        (PickerCommand::Previous, Overlay::Picker(picker)) => move_cursor(picker, Cycle::Previous),
+        (
+            PickerCommand::Insert(_)
+            | PickerCommand::Backspace
+            | PickerCommand::Next
+            | PickerCommand::Previous,
+            Overlay::None | Overlay::Prompt(_) | Overlay::Confirm(_),
+        ) => {}
+    }
+    request_preview(state, out);
+}
+
+fn submit(state: &mut State, picker: Picker, out: &mut Vec<Effect>) {
+    let Some(&index) = picker.matches.get(picker.cursor) else {
+        return;
+    };
+    let index = index as usize;
+    match picker.items {
+        Items::Files(files) => {
+            let path = PathBuf::from(files[index].as_str());
+            let open = state.tab_config.open_from_picker;
+            crate::apply::open(state, path, Arrive::AsIs, None, open, out);
+            focus_editor(state);
+        }
+        Items::Images(images) => {
+            let path = images[index].to_path(state.project.root.path());
+            focus_editor(state);
+            match (ImageFrom::file(path), insert::into_focused(state, None)) {
+                (Ok(image), Ok(into)) => insert::insert(state, into, image, out),
+                (Err(notice), _) | (_, Err(notice)) => state.notice = Some(notice),
+            }
+        }
+        Items::Buffers(buffers) => {
+            let focus = state.layout.focus();
+            let buffer = buffers[index].0;
+            show(
+                state,
+                focus,
+                Opened::Text(buffer),
+                Arrive::AsIs,
+                OpenAs::Permanent,
+            );
+            focus_editor(state);
+        }
+        Items::Grep(Grep { hits, .. }) | Items::Backlinks(Referrers { hits, .. }) => {
+            let hit = &hits[index];
+            let open = state.tab_config.open_from_picker;
+            crate::apply::open(
+                state,
+                PathBuf::from(hit.path.as_str()),
+                Arrive::AsIs,
+                Some(Target::Position(LineColumn {
+                    line: hit.line as usize,
+                    column: hit.column as usize,
+                })),
+                open,
+                out,
+            );
+            focus_editor(state);
+        }
+        Items::Commands => apply(state, PALETTE[index].1.clone(), out),
+        Items::Outline(outline) => {
+            let State {
+                layout,
+                pdfs,
+                books,
+                notice,
+                ..
+            } = state;
+            let shown =
+                (layout.focused_mut().active_mut()).and_then(|tab| Viewing::of(tab, pdfs, books));
+            match (shown, outline.entries[index].at) {
+                (Some((file, mut viewing)), Some(at)) if file == outline.file => viewing.show(at),
+                (Some((file, _)), None) if file == outline.file => {
+                    *notice = Some(Notice::NothingToFollow)
+                }
+                (Some(_), _) | (None, _) => {}
+            }
+            focus_editor(state);
+        }
+        Items::Notebook(mut notebook) => {
+            let State {
+                layout,
+                pdfs,
+                books,
+                ..
+            } = state;
+            let reader =
+                (layout.focused_mut().active_mut()).map(|tab| Reader::of(tab, pdfs, books));
+            match reader {
+                Some(Ok(mut reader)) if reader.id == notebook.file => {
+                    let (annotation, _) = notebook.entries.swap_remove(index);
+                    reader.show(annotation)
+                }
+                Some(Ok(_) | Err(_)) | None => {}
+            }
+            focus_editor(state);
+        }
+        Items::Annotations(found) => {
+            let (hit, _) = &found.hits[index];
+            let path = state.library.path_of(&hit.path);
+            let open = state.tab_config.open_from_picker;
+            let to = Some(Target::Reader(Landing::Annotation(hit.annotation.id())));
+            crate::apply::open(state, path, Arrive::AsIs, to, open, out);
+            focus_editor(state);
+        }
+    }
+}
+
+fn move_cursor(picker: &mut Picker, cycle: Cycle) {
+    let count = picker.matches.len().max(1);
+    picker.cursor = match cycle {
+        Cycle::Next => (picker.cursor + 1) % count,
+        Cycle::Previous => (picker.cursor + count - 1) % count,
+    };
+}
+
+fn edit_query(
+    picker: &mut Picker,
+    matcher: &mut Matcher,
+    current: &Arc<AtomicU64>,
+    project: &Project,
+    library: &library::Library,
+    edit: impl FnOnce(&mut String),
+    out: &mut Vec<Effect>,
+) {
+    let previous = picker.query.clone();
+    edit(&mut picker.query);
+    match &mut picker.items {
+        Items::Grep(grep) => {
+            let generation = current.fetch_add(1, Ordering::Relaxed) + 1;
+            grep.generation = generation;
+            grep.hits.clear();
+            picker.matches.clear();
+            picker.cursor = 0;
+            let files = match (&project.index, picker.query.is_empty()) {
+                (FileIndex::Ready(Indexed { files, .. }), false) => files.clone(),
+                (FileIndex::Ready(_), true) | (FileIndex::Loading { .. }, _) => {
+                    grep.search = Search::Idle;
+                    return;
+                }
+            };
+            grep.search = Search::Running;
+            out.push(Effect::Job(Job::Grep {
+                root: project.root.path().to_owned(),
+                files,
+                regex: grep_regex(&picker.query),
+                generation,
+                current: current.clone(),
+            }));
+        }
+        Items::Annotations(found) => {
+            found.hits.clear();
+            picker.matches.clear();
+            picker.cursor = 0;
+            found.search = match library::SearchQuery::new(&picker.query) {
+                Some(query) => {
+                    out.push(Effect::Job(Job::SearchAnnotations {
+                        library: library.clone(),
+                        query,
+                        typed: picker.query.clone(),
+                    }));
+                    Search::Running
+                }
+                None => Search::Idle,
+            };
+        }
+        Items::Files(_)
+        | Items::Images(_)
+        | Items::Buffers(_)
+        | Items::Commands
+        | Items::Backlinks(_)
+        | Items::Outline(_)
+        | Items::Notebook(_) => {
+            let narrowing = Narrowing::between(&previous, &picker.query);
+            filter(picker, matcher, narrowing);
+        }
+    }
+}
+
+pub fn request_preview(state: &mut State, out: &mut Vec<Effect>) {
+    let Overlay::Picker(open) = &mut state.overlay else {
+        return;
+    };
+    let path = match preview_source(open) {
+        Some(PreviewSource::File { path, .. }) => path.clone(),
+        Some(PreviewSource::Buffer(_)) | None => return,
+    };
+    let full = path.to_path(state.project.root.path());
+    let buffered = state
+        .buffers
+        .values()
+        .any(|buffer| *buffer.file.path == full);
+    match (buffered, open.previews.get(&path)) {
+        (true, _) | (false, Some(_)) => {}
+        (false, None) => {
+            let slot = open.previews.next;
+            open.previews.slots[slot] = Some((path.clone(), Preview::Loading));
+            open.previews.next = (slot + 1) % PREVIEW_SLOTS;
+            out.push(Effect::Job(Job::Preview {
+                root: state.project.root.path().to_owned(),
+                path,
+                languages: state.languages.clone(),
+            }));
+        }
+    }
+}
+
+pub fn click_picker(state: &mut State, index: usize, out: &mut Vec<Effect>) {
+    match std::mem::replace(&mut state.overlay, Overlay::None) {
+        Overlay::Picker(mut picker) if index < picker.matches.len() => {
+            picker.cursor = index;
+            submit(state, picker, out)
+        }
+        overlay @ (Overlay::Picker(_)
+        | Overlay::None
+        | Overlay::Prompt(_)
+        | Overlay::Confirm(_)) => state.overlay = overlay,
+    }
 }

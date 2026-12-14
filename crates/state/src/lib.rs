@@ -4,6 +4,7 @@ pub mod comment;
 pub mod draft;
 pub mod drawing;
 pub mod export;
+pub mod file;
 pub mod git;
 pub mod input;
 pub mod insert;
@@ -37,13 +38,16 @@ use model::register::{Clipboard, Register};
 use model::units::Px;
 use slotmap::SlotMap;
 
+use crate::file::AnyFile;
 use crate::git::stage;
 use crate::input::prompt;
 use crate::render::document::Documents;
 use crate::render::latex::Latex;
 use crate::render::pages::Compiles;
-use crate::render::typeset;
+use crate::render::{figures, typst};
 
+use crate::file::Opened;
+use crate::file::{Read, ReadId};
 use crate::git::{Changed, GitSnapshot};
 use crate::input::keymap::{Keymap, KeymapError};
 use crate::input::picker::Picker;
@@ -54,10 +58,9 @@ use crate::project::path::{Folder, RelPath};
 use crate::reading::Commenting;
 use crate::sidebar::changes::ChangesList;
 use crate::sidebar::tree::{Dir, Fold, Listing, Tree, TreeEdit};
-use crate::text::buffer::{Buffer, BufferId, Read, ReadId};
+use crate::text::buffer::{Buffer, BufferId};
 use crate::text::registers::{ClipboardUse, Registers};
 use crate::view::layout::{Layout, PaneId};
-use crate::view::tab::Opened;
 use model::job::{InFlight, Start, Then};
 
 /// Canonical path of an existing directory the editor was opened on.
@@ -177,7 +180,7 @@ pub struct State {
     /// Generation of the newest grep; older grep jobs stop when it moves on.
     pub grep: Arc<AtomicU64>,
     /// Typeset math and diagrams of the parsed documents.
-    pub figures: typeset::Figures,
+    pub figures: figures::Figures,
     /// Parses of the buffers document views show, while any is open.
     pub documents: Documents,
     /// Compiles of the buffers pages views show, while any is open.
@@ -200,7 +203,7 @@ impl State {
         root: Root,
         languages: Loader,
         tab_config: TabsConfig,
-        look: typeset::Look,
+        look: figures::Look,
     ) -> Result<State, KeymapError> {
         languages.set_scopes(
             model::theme::SCOPES
@@ -258,7 +261,7 @@ impl State {
             },
             matcher: nucleo::Matcher::default(),
             grep: Arc::new(AtomicU64::new(0)),
-            figures: typeset::Figures::new(look),
+            figures: figures::Figures::new(look),
             documents: Documents::new(),
             compiles: Compiles::new(),
             latex: Latex::new(),
@@ -284,7 +287,7 @@ impl State {
             .chain(self.json_canvases.keys().map(Opened::JsonCanvas))
     }
 
-    pub fn file(&self, opened: Opened) -> &dyn OpenFile {
+    pub fn file(&self, opened: Opened) -> &dyn AnyFile {
         match opened {
             Opened::Text(buffer) => &self.buffers[buffer],
             Opened::Paged(id) => &self.pageds[id],
@@ -296,7 +299,19 @@ impl State {
         }
     }
 
-    pub fn disk_of(&self, opened: Opened) -> text::buffer::Disk {
+    pub fn file_mut(&mut self, opened: Opened) -> &mut dyn AnyFile {
+        match opened {
+            Opened::Text(buffer) => &mut self.buffers[buffer],
+            Opened::Paged(id) => &mut self.pageds[id],
+            Opened::Board(id) => &mut self.boards[id],
+            Opened::Pdf(id) => &mut self.pdfs[id].ink,
+            Opened::Image(id) => &mut self.images[id],
+            Opened::Book(id) => &mut self.books[id],
+            Opened::JsonCanvas(id) => &mut self.json_canvases[id],
+        }
+    }
+
+    pub fn disk_of(&self, opened: Opened) -> file::Disk {
         self.file(opened).disk()
     }
 
@@ -710,7 +725,7 @@ pub enum Effect {
     },
     OpenUrl(String),
     /// The host answers with `JobResult::Typeset`.
-    Typeset(typeset::Request),
+    Typeset(typst::Request),
     Latex(render::latex::Request),
 }
 
@@ -726,82 +741,4 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
     tracing::trace_span!("pdf text").in_scope(|| drawing::pdf_text::sync(state, out));
     tracing::trace_span!("reading place").in_scope(|| reading::sync(state, out));
     tracing::trace_span!("json_canvases").in_scope(|| json_canvas::sync(state, out));
-}
-
-pub trait OpenFile {
-    fn path(&self) -> &std::path::Path;
-
-    fn disk(&self) -> text::buffer::Disk;
-
-    fn is_modified(&self) -> bool;
-}
-
-impl OpenFile for text::buffer::Buffer {
-    fn path(&self) -> &std::path::Path {
-        &self.path
-    }
-
-    fn disk(&self) -> text::buffer::Disk {
-        self.disk
-    }
-
-    fn is_modified(&self) -> bool {
-        self.doc.is_modified()
-    }
-}
-
-impl<D: ink::doc::Drawing> OpenFile for drawing::InkFile<D> {
-    fn path(&self) -> &std::path::Path {
-        &self.path
-    }
-
-    fn disk(&self) -> text::buffer::Disk {
-        self.disk
-    }
-
-    fn is_modified(&self) -> bool {
-        drawing::InkFile::is_modified(self)
-    }
-}
-
-impl OpenFile for viewer::ImageFile {
-    fn path(&self) -> &std::path::Path {
-        &self.path
-    }
-
-    fn disk(&self) -> text::buffer::Disk {
-        self.disk
-    }
-
-    fn is_modified(&self) -> bool {
-        false
-    }
-}
-
-impl OpenFile for json_canvas::JsonCanvasFile {
-    fn path(&self) -> &std::path::Path {
-        &self.path
-    }
-
-    fn disk(&self) -> text::buffer::Disk {
-        self.disk
-    }
-
-    fn is_modified(&self) -> bool {
-        json_canvas::JsonCanvasFile::is_modified(self)
-    }
-}
-
-impl OpenFile for book::BookFile {
-    fn path(&self) -> &std::path::Path {
-        &self.path
-    }
-
-    fn disk(&self) -> text::buffer::Disk {
-        self.disk
-    }
-
-    fn is_modified(&self) -> bool {
-        false
-    }
 }

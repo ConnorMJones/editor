@@ -1,16 +1,14 @@
 //! The pane tree: splits, their dividers, and each pane's tabs and body.
 
 use gpui::{
-    AnyElement, Context, Div, ElementId, Hsla, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PenEvent, Pixels, ScrollWheelEvent, canvas, div, prelude::*, px,
+    AnyElement, Context, Div, ElementId, Hsla, IntoElement, MouseButton, MouseDownEvent, PenEvent,
+    Pixels, ScrollWheelEvent, canvas, div, prelude::*, px,
 };
 
 use model::window::Axis;
 use slotmap::Key as _;
 use state::draft::{self, Spread};
-use state::drawing::frame;
 use state::drawing::pen::{PenPhase, Stylus};
-use state::drawing::{InkTabs, PdfMode};
 use state::git::diffview::DiffShown;
 use state::reading::Taps;
 
@@ -19,10 +17,10 @@ use state::view::mode;
 use state::view::panes;
 use state::view::tab::{Beside, Share, Showing, Tab};
 
-use super::{Drag, Workspace};
+use super::{Drag, PaneHeld, Workspace};
 use crate::drawing::{self, DrawingElement};
 use crate::fonts::hsla;
-use crate::reading::{self, Offer};
+use crate::reading::{self};
 use crate::sheet::SheetElement;
 use crate::text::{TextElement, TextSize};
 use state::view::draws::Part;
@@ -65,49 +63,7 @@ impl Workspace {
                     (Some(tabs), Some(scroll)) => Some(self.tab_bar(pane, tabs, scroll, cx)),
                     (Some(_) | None, _) => None,
                 };
-                let popup = match target.and_then(Pane::active) {
-                    Some(Tab::Ink(InkTabs::Pdf(tab))) => {
-                        let file = &self.state.pdfs[tab.file()];
-                        let shown = match &tab.mode {
-                            PdfMode::Read(reading) => {
-                                Offer::of(reading).zip(reading.shown(file.document()))
-                            }
-                            PdfMode::Markup => None,
-                        };
-                        let corner = shown.as_ref().and_then(|(_, span)| {
-                            let end = span.end();
-                            let text = file.document().text(end.part.0)?;
-                            let last = text.chars.get(end.char.checked_sub(1)?)?;
-                            Some((model::sheet::PageIndex(end.part.0), last.quad[0]))
-                        });
-                        match (shown, corner, tab.hand.last) {
-                            (Some((offer, _)), Some((page, corner)), Some(measure)) => {
-                                let paged = file.ink.edited.drawing();
-                                let frame = frame::paged(paged, &tab.view, measure.viewport);
-                                frame.on(page).map(|shown| {
-                                    let at = shown.to_pane.apply(corner);
-                                    reading::popup(self, offer, cx)
-                                        .absolute()
-                                        .left(px(at.x))
-                                        .top(px(at.y) + self.fonts.ui_line * 0.3)
-                                })
-                            }
-                            (_, _, _) => None,
-                        }
-                    }
-                    Some(Tab::Book(tab)) => Offer::of(&tab.reading).map(|offer| {
-                        div()
-                            .absolute()
-                            .bottom(self.fonts.ui_line)
-                            .left_0()
-                            .right_0()
-                            .flex()
-                            .justify_center()
-                            .child(reading::popup(self, offer, cx))
-                    }),
-                    Some(Tab::Ink(_) | Tab::Text(_) | Tab::Image(_) | Tab::JsonCanvas(_))
-                    | None => None,
-                };
+                let popup = reading::placed_popup(self, target.and_then(Pane::active), cx);
                 let entity = cx.entity();
                 let element = |part: Part| TextElement {
                     workspace: entity.clone(),
@@ -165,6 +121,10 @@ impl Workspace {
                                         None,
                                     ) {
                                         Some(sample) => {
+                                            this.drag = Drag::Pane {
+                                                pane,
+                                                held: PaneHeld::Ink,
+                                            };
                                             let phase = PenPhase::Down(
                                                 Stylus::Tip,
                                                 Taps::of(event.click_count),
@@ -175,39 +135,12 @@ impl Workspace {
                                     }
                                 }),
                             )
-                            .on_mouse_move(cx.listener(
-                                move |this, event: &MouseMoveEvent, _, cx| match (
-                                    event.pressed_button,
-                                    drawing::sample(
-                                        this,
+                            .on_mouse_down(
+                                MouseButton::Middle,
+                                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                                    this.drag = Drag::Pan {
                                         pane,
-                                        event.position,
-                                        drawing::now(),
-                                        None,
-                                        None,
-                                    ),
-                                ) {
-                                    (Some(MouseButton::Left), Some(sample)) => {
-                                        drawing::input(this, pane, PenPhase::Move, sample, cx)
-                                    }
-                                    (Some(_) | None, _) => {}
-                                },
-                            ))
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseUpEvent, _, cx| {
-                                    match drawing::sample(
-                                        this,
-                                        pane,
-                                        event.position,
-                                        drawing::now(),
-                                        None,
-                                        None,
-                                    ) {
-                                        Some(sample) => {
-                                            drawing::input(this, pane, PenPhase::Up, sample, cx)
-                                        }
-                                        None => {}
+                                        last: event.position,
                                     }
                                 }),
                             )

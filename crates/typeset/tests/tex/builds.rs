@@ -1,10 +1,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use model::geom::Point;
 use model::latex::fork::PageCount;
-use model::latex::synctex::SourceLine;
 use model::latex::{Engine, Main};
+use model::sheet::PageIndex;
 use model::typeset::PageHash;
+use model::typeset::{Jump, LineColumn, SourceFile};
 use reader::pdf::Document;
 use typeset::latex::build::{self, BuildEvent, EngineSession, Job, Outcome, Output, UnsavedText};
 use typeset::latex::fork::{BuildFolder, Still};
@@ -195,19 +197,26 @@ fn synctex_joins_source_lines_to_the_glyphs_they_drew() {
             let x = quad.iter().map(|corner| corner.x).sum::<f32>() / 4.0;
             let y = quad.iter().map(|corner| corner.y).sum::<f32>() / 4.0;
             assert_eq!(
-                output.synctex.source(page, x, y),
-                Some(SourceLine {
-                    file: file.clone(),
-                    line,
+                output.synctex.source(PageIndex(page), Point::new(x, y)),
+                Some(Jump::Source {
+                    file: SourceFile::Project(file.clone()),
+                    at: LineColumn {
+                        line: line - 1,
+                        column: 0,
+                    },
                 }),
                 "{engine:?}: a click on {word} leads to its line"
             );
-            let place = output.synctex.place(file, line).unwrap();
-            assert_eq!(place.page, page, "{engine:?}: {word}'s line is on its page");
+            let place = output.synctex.place(file, line - 1).unwrap();
+            assert_eq!(
+                place.at.page,
+                PageIndex(page),
+                "{engine:?}: {word}'s line is on its page"
+            );
             assert!(
-                (place.y - y).abs() < 4.0,
+                (place.at.at.y - y).abs() < 4.0,
                 "{engine:?}: {word}'s line is placed at {} on a page where it shows at {y}",
-                place.y
+                place.at.at.y
             );
         }
     }

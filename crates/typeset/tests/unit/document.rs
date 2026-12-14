@@ -18,12 +18,13 @@ fn multi_page_document_gives_each_page() {
         .typst_pages(dir.path(), &main, THREE_PAGES, 0..usize::MAX)
         .result
         .expect("compiles");
-    assert_eq!(pages.pages.len(), 3);
+    assert_eq!(pages.hashes.len(), 3);
     assert_eq!(pages.drawn.len(), 3);
-    for (page, (_, svg)) in pages.pages.iter().zip(&pages.drawn) {
+    for (page, (_, svg)) in pages.stack.sizes().iter().zip(&pages.drawn) {
         assert_valid(svg);
-        assert!((page.width.0 - 283.46).abs() < 0.1, "{}", page.width.0);
-        assert!((page.height.0 - 170.08).abs() < 0.1, "{}", page.height.0);
+        let (width, height) = (page.width.get(), page.height.get());
+        assert!((width - 283.46).abs() < 0.1, "{width}");
+        assert!((height - 170.08).abs() < 0.1, "{height}");
     }
 }
 
@@ -38,10 +39,10 @@ fn only_the_pages_asked_for_are_drawn_and_the_rest_come_one_at_a_time() {
         .expect("compiles");
     let drawn: Vec<usize> = pages.drawn.iter().map(|(index, _)| *index).collect();
     assert_eq!(drawn, [1]);
-    let third = pages.pages[2].hash;
+    let third = pages.hashes[2];
     assert_valid(&typesetter.page(&main, 2, third).expect("the third page"));
     assert!(
-        typesetter.page(&main, 2, pages.pages[0].hash).is_none(),
+        typesetter.page(&main, 2, pages.hashes[0]).is_none(),
         "a hash from another page"
     );
     assert!(
@@ -64,9 +65,9 @@ fn an_edit_changes_only_the_hash_of_the_page_it_touched() {
         .typst_pages(dir.path(), &main, &edited, 0..usize::MAX)
         .result
         .expect("compiles");
-    assert_eq!(before.pages[0].hash, after.pages[0].hash);
-    assert_eq!(before.pages[1].hash, after.pages[1].hash);
-    assert_ne!(before.pages[2].hash, after.pages[2].hash);
+    assert_eq!(before.hashes[0], after.hashes[0]);
+    assert_eq!(before.hashes[1], after.hashes[1]);
+    assert_ne!(before.hashes[2], after.hashes[2]);
 }
 
 #[test]
@@ -86,7 +87,7 @@ fn imports_resolve_relative_to_root_and_track_disk_changes() {
         .typst_pages(dir.path(), &main, source, 0..usize::MAX)
         .result
         .expect("import resolves");
-    assert_eq!(pages.pages.len(), 2);
+    assert_eq!(pages.hashes.len(), 2);
 
     std::fs::write(
         dir.path().join("lib/util.typ"),
@@ -97,7 +98,7 @@ fn imports_resolve_relative_to_root_and_track_disk_changes() {
         .typst_pages(dir.path(), &main, source, 0..usize::MAX)
         .result
         .expect("import resolves");
-    assert_eq!(pages.pages.len(), 4, "edited import is re-read");
+    assert_eq!(pages.hashes.len(), 4, "edited import is re-read");
 }
 
 #[test]
@@ -224,6 +225,6 @@ fn math_and_documents_share_one_world() {
         .typst_pages(dir.path(), &main, THREE_PAGES, 0..usize::MAX)
         .result
         .expect("document again");
-    assert_eq!(pages.pages.len(), again.pages.len());
-    assert_eq!(pages.pages[0].hash, again.pages[0].hash);
+    assert_eq!(pages.hashes.len(), again.hashes.len());
+    assert_eq!(pages.hashes[0], again.hashes[0]);
 }

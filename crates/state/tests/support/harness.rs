@@ -10,11 +10,13 @@ use model::command::Shown;
 use model::config::TabsConfig;
 use model::key::{Key, KeyCode, Mods};
 use model::register::Clipboard;
+use state::file::OpenFile;
 use state::text::buffer::{BufferId, TextDoc};
 use state::view::layout::TabPane;
 
 use state::project::watch::{self, Watcher};
-use state::render::typeset::{Look, Request};
+use state::render::figures::Look;
+use state::render::typst::Request;
 use state::view::layout::PaneId;
 use state::view::tab::Tab;
 use state::view::text_view::TextView;
@@ -56,7 +58,7 @@ pub const LOOK: Look = Look {
 /// Typesets on one process-wide typesetter with the embedded fonts, so results do not depend
 /// on the machine.
 #[cfg(feature = "integration")]
-fn run_typeset(request: Request) -> state::render::typeset::Done {
+fn run_typeset(request: Request) -> state::render::typst::Done {
     use std::sync::{Mutex, OnceLock};
     static TYPESETTER: OnceLock<Mutex<(typeset::Typesetter, String)>> = OnceLock::new();
     let mut guard = TYPESETTER
@@ -70,7 +72,7 @@ fn run_typeset(request: Request) -> state::render::typeset::Done {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let (typesetter, text) = &mut *guard;
-    state::render::typeset::run(typesetter, request, text)
+    state::render::typst::run(typesetter, request, text)
 }
 
 /// Whether typeset requests run as they arrive or wait in `Harness::held`.
@@ -297,10 +299,14 @@ impl Harness {
         &self.state.buffers[self.view().buffer()].doc
     }
 
+    pub fn modified(&self) -> bool {
+        self.state.buffers[self.view().buffer()].is_modified()
+    }
+
     pub fn focused_path(&self) -> Option<PathBuf> {
         let pane = &self.state.layout.panes()[self.state.layout.focus()];
         pane.active_text()
-            .map(|view| self.state.buffers[view.buffer()].path.clone())
+            .map(|view| self.state.buffers[view.buffer()].file.path.to_path_buf())
     }
 
     /// File names of `pane`'s tabs in bar order, diffs prefixed `±`, renderings `◉`, splits `◧` and the
@@ -346,7 +352,7 @@ impl Harness {
         self.state
             .buffers
             .iter()
-            .find(|(_, buffer)| buffer.path == path)
+            .find(|(_, buffer)| *buffer.file.path == path)
             .map(|(id, _)| id)
             .unwrap_or_else(|| panic!("{name} is not open"))
     }

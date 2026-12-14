@@ -320,7 +320,7 @@ pub fn linked(state: &mut State, stamp: u64, reads: Vec<(RelPath, Read)>, out: &
         | Items::Annotations(_) => return,
     }
     crate::input::picker::filter(picker, matcher, Narrowing::All);
-    crate::view::panes::request_preview(state, out);
+    crate::input::picker::request_preview(state, out);
 }
 
 /// Reads the links of open notes whose text moved since, and re-reads notes whose buffer
@@ -335,7 +335,7 @@ pub fn sync_buffers(
     let mut scratch = String::new();
     for (id, buffer) in buffers.iter() {
         let doc = &buffer.doc;
-        let Ok(path) = RelPath::new(root, &buffer.path) else {
+        let Ok(path) = RelPath::new(root, &buffer.file.path) else {
             continue;
         };
         let source = Source::Buffer {

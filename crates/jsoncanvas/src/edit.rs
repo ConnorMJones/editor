@@ -1,9 +1,7 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 
 use crate::{Area, EdgeId, JsonCanvas, JsonCanvasColor, Node, NodeId};
-
-pub const KEPT: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picked {
@@ -64,14 +62,6 @@ pub enum ChangeError {
     SameNode(NodeId),
 }
 
-#[derive(Debug, thiserror::Error, PartialEq)]
-pub enum HistoryError {
-    #[error("nothing to undo")]
-    NothingToUndo,
-    #[error("nothing to redo")]
-    NothingToRedo,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewNode {
     pub area: Area,
@@ -88,20 +78,6 @@ pub struct NewEdge {
 pub struct Copies {
     pub picked: Picked,
     pub from: HashMap<NodeId, NodeId>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Revision(u64); // private: each state gets a new number; a made-up number can match the saved state by mistake
-
-#[derive(Clone, Debug)]
-pub struct Edited {
-    // private: undo and the saved check use these fields together; a change to one field only
-    // restores the wrong state or shows a changed file as saved.
-    canvas: JsonCanvas,
-    revision: Revision,
-    next: u64,
-    past: VecDeque<(JsonCanvas, Revision)>,
-    future: Vec<(JsonCanvas, Revision)>,
 }
 
 impl Picked {
@@ -426,95 +402,6 @@ impl JsonCanvas {
         self.nodes.extend(nodes);
         self.edges.extend(edges);
         Ok(copies)
-    }
-}
-
-impl Edited {
-    pub fn new(canvas: JsonCanvas) -> Edited {
-        Edited {
-            canvas,
-            revision: Revision(0),
-            next: 1,
-            past: VecDeque::new(),
-            future: Vec::new(),
-        }
-    }
-
-    pub fn canvas(&self) -> &JsonCanvas {
-        &self.canvas
-    }
-
-    pub fn revision(&self) -> Revision {
-        self.revision
-    }
-
-    pub fn change(&mut self, change: &Change) -> Result<Revision, ChangeError> {
-        self.step(|canvas| canvas.apply(change))?;
-        Ok(self.revision)
-    }
-
-    pub fn duplicate(&mut self, picked: &Picked, by: Offset) -> Result<Copies, ChangeError> {
-        self.step(|canvas| canvas.duplicate(picked, by))
-    }
-
-    pub fn add_node(&mut self, new: NewNode) -> NodeId {
-        let before = self.canvas.clone();
-        let id = self.canvas.add_node(new);
-        self.advance(before);
-        id
-    }
-
-    pub fn add_edge(&mut self, new: NewEdge) -> Result<EdgeId, ChangeError> {
-        self.step(|canvas| canvas.add_edge(new))
-    }
-
-    fn step<R>(
-        &mut self,
-        change: impl FnOnce(&mut JsonCanvas) -> Result<R, ChangeError>,
-    ) -> Result<R, ChangeError> {
-        let before = self.canvas.clone();
-        match change(&mut self.canvas) {
-            Ok(done) => {
-                self.advance(before);
-                Ok(done)
-            }
-            Err(error) => {
-                self.canvas = before;
-                Err(error)
-            }
-        }
-    }
-
-    pub fn replace(&mut self, canvas: JsonCanvas) -> Revision {
-        let before = std::mem::replace(&mut self.canvas, canvas);
-        self.advance(before)
-    }
-
-    fn advance(&mut self, before: JsonCanvas) -> Revision {
-        self.past.push_back((before, self.revision));
-        while self.past.len() > KEPT {
-            self.past.pop_front();
-        }
-        self.future.clear();
-        self.revision = Revision(self.next);
-        self.next += 1;
-        self.revision
-    }
-
-    pub fn undo(&mut self) -> Result<Revision, HistoryError> {
-        let (canvas, revision) = self.past.pop_back().ok_or(HistoryError::NothingToUndo)?;
-        let current = std::mem::replace(&mut self.canvas, canvas);
-        self.future.push((current, self.revision));
-        self.revision = revision;
-        Ok(revision)
-    }
-
-    pub fn redo(&mut self) -> Result<Revision, HistoryError> {
-        let (canvas, revision) = self.future.pop().ok_or(HistoryError::NothingToRedo)?;
-        let current = std::mem::replace(&mut self.canvas, canvas);
-        self.past.push_back((current, self.revision));
-        self.revision = revision;
-        Ok(revision)
     }
 }
 

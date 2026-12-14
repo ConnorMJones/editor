@@ -1851,6 +1851,7 @@ name = "export"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "hayro",
  "hayro-write",
  "ink",
  "krilla",
@@ -5514,7 +5515,6 @@ dependencies = [
  "kurbo",
  "miniz_oxide 0.8.9",
  "model",
- "pdf-writer",
  "roxmltree 0.21.1",
  "siphasher",
  "tempfile",

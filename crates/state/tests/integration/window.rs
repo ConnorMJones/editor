@@ -19,7 +19,9 @@ fn close_is_refused_with_unsaved_edits() {
     fs::write(dir.path().join("a.txt"), "a\n").unwrap();
     let mut h = Harness::new(dir.path());
     h.keys(":o a.txt<ret>ix<esc><space>e");
-    h.run(|state, out| panes::picker(state, PickerCommand::Open(PickerKind::Files), out));
+    h.run(|state, out| {
+        state::input::picker::command(state, PickerCommand::Open(PickerKind::Files), out)
+    });
     assert_eq!(h.state.sidebar, Sidebar::Files(Files::Tree));
 
     assert_eq!(panes::request_close(&mut h.state), Close::Refused);

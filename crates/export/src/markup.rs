@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::revise::{Ending, OURS, Owner, ReviseError, Revision, Update, inline_dict};
 use hayro_write::hayro_syntax::Pdf;
 use hayro_write::hayro_syntax::object::{Dict, ObjRef};
 use hayro_write::{ExtractionQuery, extract};
@@ -7,8 +8,8 @@ use ink::doc::{PageIndex, Paged};
 use ink::text::Fonts;
 use kurbo::Affine;
 use pdf_writer::{Chunk, Filter, Finish, Name, Ref, Str};
+use reader::pdf::BLOB;
 use reader::pdf::Document;
-use reader::pdf::revise::{BLOB, Ending, OURS, Owner, ReviseError, Revision, Update, inline_dict};
 
 use crate::{ExportError, scene};
 
@@ -32,7 +33,7 @@ pub struct Appearance {
 }
 
 pub fn save(document: &Document, paged: &Paged, fonts: &Fonts) -> Result<Update, MarkupError> {
-    let mut revision = document.revise()?;
+    let mut revision = Revision::of(document)?;
     let shown = appearances(&mut revision, paged, fonts)?;
     let mut chunk = Chunk::new();
     let mut blob = Vec::new();
@@ -85,7 +86,7 @@ pub fn unmarked(document: &Document) -> Result<Option<Update>, MarkupError> {
         None => return Ok(None),
         Some(_) => {}
     }
-    let mut revision = document.revise()?;
+    let mut revision = Revision::of(document)?;
     for page in 0..document.pages.sizes().len() {
         let (id, dict) = revision.page(page)?;
         let ours =
@@ -99,7 +100,7 @@ pub fn unmarked(document: &Document) -> Result<Option<Update>, MarkupError> {
 }
 
 pub fn flatten(document: &Document, paged: &Paged, fonts: &Fonts) -> Result<Update, MarkupError> {
-    let mut revision = document.revise()?;
+    let mut revision = Revision::of(document)?;
     let shown = appearances(&mut revision, paged, fonts)?;
     let mut chunk = Chunk::new();
     let (save, restore) = (revision.allocate(), revision.allocate());

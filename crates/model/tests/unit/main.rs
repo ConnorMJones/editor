@@ -2,6 +2,7 @@ mod color;
 mod config;
 mod fork;
 mod geom;
+mod history;
 mod href;
 mod scheme;
 mod scroll_bar;

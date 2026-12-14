@@ -14,7 +14,6 @@ kurbo.workspace = true
 model.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-pdf-writer.workspace = true
 miniz_oxide.workspace = true
 siphasher.workspace = true
 roxmltree.workspace = true

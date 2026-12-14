@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::sheet::{Spot, Stack};
 use crate::units::Pt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,20 +44,14 @@ impl std::fmt::Debug for Svg {
 
 #[derive(Clone, Debug)]
 pub struct Pages {
-    pub pages: Vec<PageInfo>,
+    pub stack: Stack,
+    pub hashes: Vec<PageHash>,
     pub drawn: Vec<(usize, Svg)>,
     pub warnings: Vec<Warning>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PageHash(pub u128);
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PageInfo {
-    pub width: Pt,
-    pub height: Pt,
-    pub hash: PageHash,
-}
 
 /// A compile of a typst document and the project files it read, whether or not it succeeded.
 #[derive(Clone, Debug)]
@@ -65,21 +60,12 @@ pub struct Compilation {
     pub deps: Vec<PathBuf>,
 }
 
-/// A point on a typst page, from its top left.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PagePoint {
-    /// Zero-based.
-    pub page: usize,
-    pub x: Pt,
-    pub y: Pt,
-}
-
 /// Where a click on a typst page leads.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Jump {
     Source { file: SourceFile, at: LineColumn },
     Url(String),
-    Page(PagePoint),
+    Page(Spot),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,6 +134,8 @@ pub enum DocumentError {
     OutsideRoot { root: PathBuf, main: PathBuf },
     #[error("typst reported {} errors", .0.errors.len())]
     Compile(Diagnostics),
+    #[error("the document has no pages")]
+    NoPages,
 }
 
 impl std::fmt::Display for Diagnostic {

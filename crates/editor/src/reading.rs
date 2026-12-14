@@ -1,13 +1,21 @@
 use std::borrow::Cow;
 
-use gpui::{Context, Div, Hsla, MouseButton, MouseDownEvent, div, prelude::*};
+use gpui::{
+    Context, Div, Hsla, MouseButton, MouseDownEvent, PathBuilder, Window, div, prelude::*, px,
+};
 use helix_core::SmallVec;
 use library::{Comment, TextSpan, Texts};
 use model::command::{Annotate, Command, ReadingCommand};
+use model::geom::{Affine, Pane};
+use model::sheet::PageIndex;
 use model::theme::ReaderColors;
 use state::apply;
+use state::drawing::frame::InkFrame;
+use state::drawing::{InkTabs, PdfFile, PdfMode, PdfTab, frame};
 use state::reading::{Found, Notes, Reading};
+use state::view::tab::Tab;
 
+use crate::drawing::{Screen, trace};
 use crate::fonts::hsla;
 use crate::workspace::Workspace;
 
@@ -131,4 +139,95 @@ pub fn popup(workspace: &Workspace, offer: Offer, cx: &mut Context<Workspace>) -
                 .child(comment.line().into_owned())
         }))
         .child(buttons)
+}
+
+// The offer over what is picked: beside a PDF selection's last character, under a book's page.
+pub fn placed_popup(
+    this: &Workspace,
+    tab: Option<&Tab>,
+    cx: &mut Context<Workspace>,
+) -> Option<Div> {
+    match tab {
+        Some(Tab::Ink(InkTabs::Pdf(tab))) => {
+            let file = &this.state.pdfs[tab.file()];
+            let shown = match &tab.mode {
+                PdfMode::Read(reading) => Offer::of(reading).zip(reading.shown(file.document())),
+                PdfMode::Markup => None,
+            };
+            let corner = shown.as_ref().and_then(|(_, span)| {
+                let end = span.end();
+                let text = file.document().text(end.part.0)?;
+                let last = text.chars.get(end.char.checked_sub(1)?)?;
+                Some((model::sheet::PageIndex(end.part.0), last.quad[0]))
+            });
+            match (shown, corner, tab.hand.last) {
+                (Some((offer, _)), Some((page, corner)), Some(measure)) => {
+                    let paged = file.ink.edited.get();
+                    let frame = frame::paged(paged, &tab.view, measure.viewport);
+                    frame.on(page).map(|shown| {
+                        let at = shown.to_pane.apply(corner);
+                        popup(this, offer, cx)
+                            .absolute()
+                            .left(px(at.x))
+                            .top(px(at.y) + this.fonts.ui_line * 0.3)
+                    })
+                }
+                (_, _, _) => None,
+            }
+        }
+        Some(Tab::Book(tab)) => Offer::of(&tab.reading).map(|offer| {
+            div()
+                .absolute()
+                .bottom(this.fonts.ui_line)
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(popup(this, offer, cx))
+        }),
+        Some(Tab::Ink(_) | Tab::Text(_) | Tab::Image(_) | Tab::JsonCanvas(_)) | None => None,
+    }
+}
+
+// Highlights, find hits and the selection over a PDF's text, as the reader shows them.
+pub fn paint_pdf_marks(
+    workspace: &Workspace,
+    file: &PdfFile,
+    tab: &PdfTab,
+    frame: &InkFrame<'_, PageIndex>,
+    to_screen: &Affine<Pane, Screen>,
+    window: &mut Window,
+) {
+    let marked = match &tab.mode {
+        PdfMode::Read(reading) => marks(
+            &workspace.theme.reader,
+            &file.notes,
+            &tab.found,
+            reading,
+            file.document(),
+        ),
+        PdfMode::Markup => crate::reading::Marks::new(),
+    };
+    for (span, color) in marked {
+        for part in span.parts() {
+            let (Some(text), Some(shown)) =
+                (file.document().text(part.0), frame.on(PageIndex(part.0)))
+            else {
+                continue;
+            };
+            let Some(chars) = span.chars_in(part, &**text) else {
+                continue;
+            };
+            let to_screen = shown.to_pane.then(to_screen);
+            let mut path = PathBuilder::fill();
+            for char in text.chars.get(chars).unwrap_or_default() {
+                trace(&mut path, char.quad.map(|corner| to_screen.apply(corner)));
+                path.close();
+            }
+            match path.build() {
+                Ok(path) => window.paint_path(path, color),
+                Err(error) => tracing::warn!(%error, "marked text"),
+            }
+        }
+    }
 }

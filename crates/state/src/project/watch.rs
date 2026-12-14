@@ -5,10 +5,10 @@ use std::time::Duration;
 use model::git::GitStatus;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
+use crate::file::Disk;
 use crate::job::{Job, ReloadIf, ReloadPolicy};
 use crate::project::files::FileIndex;
 use crate::project::path::{Folder, RelPath, RelPathError};
-use crate::text::buffer::Disk;
 use crate::{Effect, Repo, State, project::backlinks, request_git};
 
 /// Long-lived watcher owned by the host; dropping it stops events.
@@ -46,9 +46,7 @@ pub fn changed(state: &mut State, paths: Vec<PathBuf>, out: &mut Vec<Effect>) {
     let mut refresh_git = false;
     let mut rescan: Vec<RelPath> = Vec::new();
     let mut relist: HashSet<Folder> = HashSet::new();
-    crate::render::typeset::invalidate(&mut state.compiles, &paths);
-    state.latex.changed(&paths);
-    crate::render::typeset::reprobe(&mut state.figures, &paths, out);
+    crate::render::paths_changed(state, &paths, out);
     for path in paths {
         for opened in (state.files()).filter(|opened| state.path_of(*opened) == path) {
             out.push(Effect::Job(Job::Reload {

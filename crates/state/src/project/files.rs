@@ -208,7 +208,7 @@ pub fn indexed(state: &mut State, walked: Walked, out: &mut Vec<Effect>) {
             backlinks::reconcile(indexed, root.path(), out);
         }
     }
-    crate::view::panes::request_preview(state, out);
+    crate::input::picker::request_preview(state, out);
 }
 
 pub fn rescanned(state: &mut State, rescan: Rescan, out: &mut Vec<Effect>) {

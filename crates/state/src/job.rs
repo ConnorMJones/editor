@@ -22,6 +22,7 @@ use crate::book::{self, BookError, BookId, BookRead};
 use crate::drawing::embed::{self, Destination};
 use crate::drawing::{BoardId, PagedId, PdfId, PdfRead};
 use crate::export::ExportFailed;
+use crate::file::{Disk, Opened, ReadId, Writable};
 use crate::git::diff::{Base, BaseRead, Lines, Outcome, Stamp};
 use crate::git::{self, IndexError, IndexOp, RepoPath};
 use crate::input::picker::{self, Hit, Preview, Search};
@@ -34,16 +35,18 @@ use crate::reading::ReaderId;
 use crate::render::flow::ImagePlace;
 use crate::render::markdown::LocalImage;
 use crate::sidebar::tree::{self, Entry, EntryKind};
-use crate::text::buffer::{BufferId, Disk, ReadId, TextDoc};
+use crate::text::buffer::{BufferId, TextDoc};
 use crate::text::highlight;
-use crate::view::tab::Opened;
 use crate::viewer::{self, ImageId, ProbeError, Probed};
-use crate::{Effect, State, apply, git::stage, git::track, project::backlinks, render::typeset};
-use ink::history::Revision;
+use crate::{
+    Effect, State, apply, git::stage, git::track, project::backlinks, render::figures,
+    render::typst,
+};
 use library::{
     Change, DocumentId, FastHash, Library, LibraryError, Markup, Part, Place, SearchHit,
     SearchQuery, TextSpan, Texts,
 };
+use model::history::Revision;
 use model::notice::Notice;
 use reader::pdf::{Document, PdfError, TextClaim};
 
@@ -267,8 +270,7 @@ pub enum JobResult {
     },
     Written {
         path: PathBuf,
-        saving: Saving,
-        result: io::Result<Written>,
+        result: Result<(Wrote, Written), (Writable, WriteError)>,
     },
     Exported {
         path: PathBuf,
@@ -294,17 +296,13 @@ pub enum JobResult {
         result: Result<(), LibraryError>,
     },
     PlaceKept(Result<(), LibraryError>),
-    PdfWritten {
-        write: PdfWritten,
-        result: Result<(Arc<Document>, Written), PdfWriteError>,
-    },
     Rewritten(Result<(), LibraryError>),
     MarkedUp(Result<Vec<PathBuf>, LibraryError>),
     AnnotationsFound {
         typed: String,
         result: Result<Vec<SearchHit>, LibraryError>,
     },
-    Typeset(typeset::Done),
+    Typeset(typst::Done),
     Latex(crate::render::latex::Done),
 
     Indexed(Walked),
@@ -407,17 +405,45 @@ pub enum Saving {
     },
     JsonCanvas {
         file: JsonCanvasId,
-        revision: jsoncanvas::Revision,
+        revision: Revision,
     },
 }
 
 impl Saving {
-    pub fn opened(self) -> Opened {
+    pub fn writable(self) -> Writable {
         match self {
-            Saving::Text { buffer, .. } => Opened::Text(buffer),
-            Saving::Paged { file, .. } => Opened::Paged(file),
-            Saving::Board { file, .. } => Opened::Board(file),
-            Saving::JsonCanvas { file, .. } => Opened::JsonCanvas(file),
+            Saving::Text { buffer, .. } => Writable::Text(buffer),
+            Saving::Paged { file, .. } => Writable::Paged(file),
+            Saving::Board { file, .. } => Writable::Board(file),
+            Saving::JsonCanvas { file, .. } => Writable::JsonCanvas(file),
+        }
+    }
+}
+
+// What a finished write saved. A PDF also carries the file it reopened.
+pub enum Wrote {
+    File(Saving),
+    Pdf {
+        file: PdfId,
+        revision: Revision,
+        how: PdfWriting,
+        on_disk: Arc<Document>,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum WriteError {
+    #[error(transparent)]
+    File(#[from] io::Error),
+    #[error(transparent)]
+    Pdf(#[from] PdfWriteError),
+}
+
+impl Wrote {
+    pub fn opened(&self) -> Opened {
+        match self {
+            Wrote::File(saving) => saving.writable().into(),
+            Wrote::Pdf { file, .. } => Opened::Pdf(*file),
         }
     }
 }
@@ -430,13 +456,6 @@ pub struct PdfWrite {
     pub on_disk: Arc<Document>,
     pub ink: Paged,
     pub fonts: Fonts,
-    pub how: PdfWriting,
-}
-
-pub struct PdfWritten {
-    pub path: PathBuf,
-    pub file: PdfId,
-    pub revision: Revision,
     pub how: PdfWriting,
 }
 
@@ -663,8 +682,10 @@ pub fn run(job: Job) -> JobResult {
             });
             JobResult::Written {
                 path,
-                saving,
-                result,
+                result: match result {
+                    Ok(written) => Ok((Wrote::File(saving), written)),
+                    Err(error) => Err((saving.writable(), error.into())),
+                },
             }
         }
         Job::Export { path, bytes } => JobResult::Exported {
@@ -739,14 +760,20 @@ pub fn run(job: Job) -> JobResult {
                 };
                 Ok((Arc::new(Document::open(bytes.into())?), written))
             })();
-            JobResult::PdfWritten {
-                write: PdfWritten {
-                    path,
-                    file,
-                    revision,
-                    how,
+            JobResult::Written {
+                path,
+                result: match result {
+                    Ok((on_disk, written)) => Ok((
+                        Wrote::Pdf {
+                            file,
+                            revision,
+                            how,
+                            on_disk,
+                        },
+                        written,
+                    )),
+                    Err(error) => Err((Writable::Pdf(file), WriteError::Pdf(error))),
                 },
-                result,
             }
         }
         Job::Rewritten {
@@ -1055,7 +1082,6 @@ pub fn complete(state: &mut State, result: JobResult, out: &mut Vec<Effect>) {
         JobResult::Annotated { .. } => "annotated",
         JobResult::AnnotationsFound { .. } => "annotations found",
         JobResult::PlaceKept(_) => "place kept",
-        JobResult::PdfWritten { .. } => "pdf written",
         JobResult::Rewritten(_) => "rewritten",
         JobResult::MarkedUp(_) => "marked up",
         JobResult::Typeset(_) => "typeset",
@@ -1082,11 +1108,7 @@ pub fn complete(state: &mut State, result: JobResult, out: &mut Vec<Effect>) {
     let _span = tracing::info_span!("complete", kind).entered();
     match result {
         JobResult::Opened { read, result } => apply::opened(state, read, result, out),
-        JobResult::Written {
-            path,
-            saving,
-            result,
-        } => apply::written(state, saving, path, result, out),
+        JobResult::Written { path, result } => apply::written(state, path, result, out),
         JobResult::Exported { path, result } => crate::export::exported(state, path, result),
         JobResult::Found { file, query, hits } => crate::reading::found(state, file, query, hits),
         JobResult::NotesExported { note, result } => {
@@ -1098,9 +1120,6 @@ pub fn complete(state: &mut State, result: JobResult, out: &mut Vec<Effect>) {
             change,
             result,
         } => crate::reading::annotated(state, file, document, change, result),
-        JobResult::PdfWritten { write, result } => {
-            crate::drawing::markup::written(state, write, result, out)
-        }
         JobResult::Rewritten(Ok(())) => {}
         JobResult::MarkedUp(Ok(paths)) => crate::drawing::markup::marked_up(state, paths),
         JobResult::Rewritten(Err(error)) | JobResult::MarkedUp(Err(error)) => {
@@ -1126,7 +1145,7 @@ pub fn complete(state: &mut State, result: JobResult, out: &mut Vec<Effect>) {
                 })
             }
         },
-        JobResult::Typeset(done) => typeset::finish(state, done, out),
+        JobResult::Typeset(done) => typst::finish(state, done, out),
         JobResult::Latex(done) => crate::render::latex::finish(state, done),
         JobResult::Indexed(walked) => files::indexed(state, walked, out),
         JobResult::Listed { dir, result } => tree::listed(state, dir, result, out),
@@ -1140,7 +1159,7 @@ pub fn complete(state: &mut State, result: JobResult, out: &mut Vec<Effect>) {
             search,
         } => picker::grepped(state, generation, hits, search, out),
         JobResult::Embedded { path, into, read } => embed::embedded(state, path, into, read),
-        JobResult::Probed { image, result } => typeset::probed(&mut state.figures, image, result),
+        JobResult::Probed { image, result } => figures::probed(&mut state.figures, image, result),
         JobResult::JsonCanvasFiles { file, files } => json_canvas::embeds_read(state, file, files),
         JobResult::Previewed { path, preview } => picker::previewed(state, path, preview),
         JobResult::Linked { stamp, reads } => backlinks::linked(state, stamp, reads, out),

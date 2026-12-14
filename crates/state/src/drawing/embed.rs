@@ -96,7 +96,7 @@ pub fn embedded(
             centre,
         } => match state.pageds.get_mut(file) {
             Some(drawing) => {
-                let page = drawing.edited.drawing().stack().place(target.page).size;
+                let page = drawing.edited.get().stack().place(target.page).size;
                 let widest = page.width.get() * PAGE_SHARE;
                 place(drawing, target, centre, &read, widest).map(|picked| {
                     match state.layout.focused_mut().active_mut() {

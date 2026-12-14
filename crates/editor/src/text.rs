@@ -26,7 +26,7 @@ use state::view::scroll::{self, Gesture, Press, Unit};
 use state::view::text_view::{Scroll, Viewport};
 
 use crate::fonts::{Fonts, hsla};
-use crate::scroll_bar::{self, Held};
+use crate::scroll_bar::{self, Held, Track};
 use crate::workspace::Workspace;
 
 /// Draws one side of the tab shown in `pane`: its source, or either side of its diff.
@@ -87,16 +87,13 @@ pub enum Drag {
     #[default]
     Idle,
     Selecting(Gesture),
-    Thumb {
-        grab: f32,
-    },
 }
 
 /// Scrollbar geometry of one frame; thumb drags map back to lines through it.
 pub struct Bar {
     pub hitbox: Hitbox,
     pub on: Option<OnTrack>,
-    pub len_lines: usize,
+    pub held: Held,
 }
 
 pub struct Prepaint {
@@ -472,12 +469,33 @@ impl Element for TextElement {
                             .and_then(|thumb| scroll_bar::on_track(thumb, track))
                     }
                 },
-                len_lines,
+                held: scroll_bar::held(workspace, scroll_bar::Bar::Text(pane, part)),
             };
+            match bar.on {
+                Some(on) => {
+                    (workspace.areas.scroll_bars.borrow_mut()).insert(
+                        scroll_bar::Bar::Text(pane, part),
+                        Track { bounds: track, on },
+                    );
+                }
+                None => {}
+            }
 
             let primary = frame.cursors.iter().find(|c| c.rank == Rank::Primary);
-            let preedit = match (focus, workspace.preedit.is_empty(), primary) {
-                (Focus::Focused(_), false, Some(cursor)) => {
+            // The focused caret is where text being composed shows, and where the input method looks.
+            let caret = match (focus, primary) {
+                (Focus::Focused(_), Some(cursor)) => Some(point(
+                    text_origin.x + cell.width * cursor.col as f32,
+                    text_origin.y + cell.height * cursor.row as f32,
+                )),
+                (Focus::Focused(_) | Focus::Unfocused | Focus::ReadOnly, _) => None,
+            };
+            match caret {
+                Some(origin) => workspace.areas.caret.set(Some(Bounds::new(origin, cell))),
+                None => {}
+            }
+            let preedit = match (caret, workspace.preedit.is_empty()) {
+                (Some(origin), false) => {
                     let run = TextRun {
                         background_color: Some(hsla(theme.background)),
                         underline: Some(UnderlineStyle {
@@ -493,13 +511,9 @@ impl Element for TextElement {
                         &[run],
                         None,
                     );
-                    let origin = point(
-                        text_origin.x + cell.width * cursor.col as f32,
-                        text_origin.y + cell.height * cursor.row as f32,
-                    );
                     Some((origin, line))
                 }
-                (Focus::Focused(_) | Focus::Unfocused | Focus::ReadOnly, ..) => None,
+                (Some(_), true) | (None, _) => None,
             };
             let prepaint = Prepaint {
                 hitbox,
@@ -679,11 +693,7 @@ impl Element for TextElement {
             let track = bar.hitbox.bounds;
             match bar.on {
                 Some(on) => {
-                    let held = match cache.pointer.drag.get() {
-                        Drag::Thumb { .. } => Held::Dragged,
-                        Drag::Idle | Drag::Selecting(_) => Held::Free,
-                    };
-                    scroll_bar::paint(window, track, on, held, &editor);
+                    scroll_bar::paint(window, track, on, bar.held, &editor);
                 }
                 None => {}
             }
@@ -706,8 +716,6 @@ impl Element for TextElement {
             Focus::Unfocused | Focus::ReadOnly => {}
         }
 
-        let track = bar.hitbox.bounds;
-        let (on, len_lines) = (bar.on, bar.len_lines);
         let part = self.part;
         window.on_mouse_event({
             let workspace = self.workspace.clone();
@@ -769,19 +777,16 @@ impl Element for TextElement {
                         cx.notify();
                     });
                 }
-                (DispatchPhase::Bubble, MouseButton::Left, Over::Track, _) => match on {
-                    Some(on) => {
-                        let along = scroll_bar::along(track, event.position.y);
-                        let grab = on.grab(along);
-                        pointer.drag.set(Drag::Thumb { grab });
-                        let line = on.index_at(along - grab, len_lines);
-                        workspace.update(cx, |workspace, cx| {
-                            scroll::scroll_to_line(&mut workspace.state, pane, line);
-                            cx.notify();
-                        });
-                    }
-                    None => {}
-                },
+                (DispatchPhase::Bubble, MouseButton::Left, Over::Track, _) => {
+                    workspace.update(cx, |workspace, cx| {
+                        scroll_bar::press(
+                            workspace,
+                            scroll_bar::Bar::Text(pane, part),
+                            event.position.y,
+                        );
+                        cx.notify();
+                    });
+                }
                 _ => {}
             }
         });
@@ -792,25 +797,11 @@ impl Element for TextElement {
                 phase,
                 event.pressed_button,
                 pointer.drag.get(),
-                on,
             ) {
-                (DispatchPhase::Bubble, Some(MouseButton::Left), Drag::Selecting(gesture), _) => {
+                (DispatchPhase::Bubble, Some(MouseButton::Left), Drag::Selecting(gesture)) => {
                     let (row, col) = cell_at(origin, cell, event.position);
                     workspace.update(cx, |workspace, cx| {
                         scroll::drag(&mut workspace.state, pane, row, col, gesture);
-                        cx.notify();
-                    });
-                }
-                (
-                    DispatchPhase::Bubble,
-                    Some(MouseButton::Left),
-                    Drag::Thumb { grab },
-                    Some(on),
-                ) => {
-                    let along = scroll_bar::along(track, event.position.y);
-                    let line = on.index_at(along - grab, len_lines);
-                    workspace.update(cx, |workspace, cx| {
-                        scroll::scroll_to_line(&mut workspace.state, pane, line);
                         cx.notify();
                     });
                 }
@@ -831,10 +822,6 @@ impl Element for TextElement {
                         scroll::release(&mut workspace.state, pane, &mut workspace.effects);
                         workspace.flush(cx);
                     })
-                }
-                (DispatchPhase::Bubble, MouseButton::Left, Drag::Thumb { .. }) => {
-                    pointer.drag.set(Drag::Idle);
-                    workspace.update(cx, |_, cx| cx.notify())
                 }
                 _ => {}
             }

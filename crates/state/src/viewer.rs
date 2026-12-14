@@ -2,14 +2,13 @@
 
 use std::io::Cursor;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use model::picture::{Bitmap, Encoding, Picture, Source};
 use model::sheet::{Fit, PageSize, SheetView, Stack, Zoom};
 use slotmap::{SlotMap, new_key_type};
 
-use crate::text::buffer::Disk;
+use crate::file::{DiskFile, OpenFile};
 use model::sheet::Measure;
 
 pub const SIZE_WITHIN: usize = 64 * 1024;
@@ -20,13 +19,12 @@ new_key_type! {
 
 /// An open image file; the host decodes its pixels when it draws them.
 pub struct ImageFile {
-    pub path: Arc<Path>,
+    pub file: DiskFile<()>,
     pub encoding: Encoding,
     /// One page the image's pixel size.
     pub stack: Stack,
     /// The file's time when read, which names the pixels to decode.
     pub modified: SystemTime,
-    pub disk: Disk,
 }
 
 pub type ImageFiles = SlotMap<ImageId, ImageFile>;
@@ -42,7 +40,7 @@ impl ImageFile {
     pub fn picture(&self) -> Picture {
         Picture {
             source: Source::File {
-                path: self.path.clone(),
+                path: self.file.path.clone(),
                 modified: self.modified,
             },
             encoding: self.encoding,
@@ -155,4 +153,18 @@ pub fn read(path: &Path, encoding: Encoding) -> Result<Probed, ProbeError> {
     let modified = std::fs::metadata(path)?.modified()?;
     let size = probe(&std::fs::read(path)?, encoding)?;
     Ok(Probed { size, modified })
+}
+
+impl OpenFile for ImageFile {
+    type Revision = ();
+
+    fn file(&self) -> &DiskFile<()> {
+        &self.file
+    }
+
+    fn file_mut(&mut self) -> &mut DiskFile<()> {
+        &mut self.file
+    }
+
+    fn revision(&self) {}
 }

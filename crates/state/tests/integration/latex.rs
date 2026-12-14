@@ -5,8 +5,9 @@ use std::sync::Arc;
 use model::geom::Point;
 use model::latex::Main;
 use model::latex::synctex::{BP_PER_PT, SP_PER_PT, SyncTex, parse};
+use model::notice::Notice;
 use model::sheet::{PageIndex, Stack, Viewport};
-use model::typeset::{Diagnostic, Origin};
+use model::typeset::{Diagnostic, Origin, SourceFile};
 use model::units::Px;
 use reader::pdf::Document;
 use state::render::latex::{self, BuildRequest, Built, Done, Request, Shown, Step};
@@ -466,7 +467,11 @@ fn a_new_input_is_found_once_the_document_changes() {
 const TWO_PAGES: &str =
     "\\documentclass{article}\n\\begin{document}\nHi\n\\newpage\nThere\n\\end{document}\n";
 
-fn synced(dir: &Path, main: &Main) -> Built {
+fn project_file(path: &Path) -> SourceFile {
+    SourceFile::Project(path.to_owned())
+}
+
+fn synced(dir: &Path, main: &Main, classify: fn(&Path) -> SourceFile) -> Built {
     let sp = |bp: f32| (bp / BP_PER_PT * SP_PER_PT) as i64;
     let line = |page: usize, line: u32, y: f32| {
         let (x, y, width, height) = (sp(72.0), sp(y), sp(300.0), sp(8.0));
@@ -479,7 +484,7 @@ fn synced(dir: &Path, main: &Main) -> Built {
         line(2, 5, 300.0)
     );
     Built {
-        synctex: parse(&text),
+        synctex: parse(&text, classify),
         ..built(dir, Vec::new())
     }
 }
@@ -490,7 +495,10 @@ fn split_pages_follow_the_cursor_to_its_line() {
     h.keys(":o main.tex<ret>zv");
     let pane = h.state.layout.focus();
     let main = main_of(dir.path(), "main.tex");
-    answer(&mut h, Step::Complete(synced(dir.path(), &main)));
+    answer(
+        &mut h,
+        Step::Complete(synced(dir.path(), &main, project_file)),
+    );
     h.keys("5gg");
     let centre = h.state.layout.pages(pane).unwrap().1.view.centre;
     assert_eq!(centre.page.0, 1);
@@ -506,7 +514,10 @@ fn a_click_on_the_pages_opens_the_line_that_drew_it() {
     h.keys(":o main.tex<ret>zr");
     let pane = h.state.layout.focus();
     let main = main_of(dir.path(), "main.tex");
-    answer(&mut h, Step::Complete(synced(dir.path(), &main)));
+    answer(
+        &mut h,
+        Step::Complete(synced(dir.path(), &main, project_file)),
+    );
     let viewport = Viewport::new(Px(600.0), Px(800.0)).unwrap();
     let view = h.state.layout.pages(pane).unwrap().1.view;
     let stack = h.state.latex.builds[&main].shown.as_ref().unwrap().stack();
@@ -518,4 +529,45 @@ fn a_click_on_the_pages_opens_the_line_that_drew_it() {
     h.run(|state, out| pages::click(state, pane, at, viewport, out));
     assert_eq!(h.focused_path(), Some(main.file().to_owned()));
     assert_eq!(h.cursor_line(), 2, "line 3 drew the text under the click");
+}
+
+#[test]
+fn a_click_on_text_from_the_tex_tree_says_it_is_outside_the_project() {
+    let (dir, mut h) = project(&[("main.tex", TWO_PAGES)]);
+    h.keys(":o main.tex<ret>zr");
+    let pane = h.state.layout.focus();
+    let main = main_of(dir.path(), "main.tex");
+    let tree = |path: &Path| SourceFile::TexTree(path.to_owned());
+    answer(&mut h, Step::Complete(synced(dir.path(), &main, tree)));
+    let viewport = Viewport::new(Px(600.0), Px(800.0)).unwrap();
+    let view = h.state.layout.pages(pane).unwrap().1.view;
+    let stack = h.state.latex.builds[&main].shown.as_ref().unwrap().stack();
+    let at = (view
+        .frame(stack, viewport)
+        .page(stack, PageIndex(0))
+        .to_pane)
+        .apply(Point::new(150.0, 97.0));
+    h.run(|state, out| pages::click(state, pane, at, viewport, out));
+    assert!(matches!(
+        h.state.notice,
+        Some(Notice::OutsideProject {
+            file: SourceFile::TexTree(_)
+        })
+    ));
+}
+
+#[test]
+fn a_build_that_fails_without_a_message_still_says_it_failed() {
+    let (_dir, mut h) = project(&[("main.tex", ARTICLE)]);
+    h.keys(":o main.tex<ret>zr");
+    let pane = h.state.layout.focus();
+    answer(&mut h, Step::Failed(Vec::new()));
+    match status(&h.state, pane) {
+        Some(Status::Pages {
+            errors: [only],
+            look: Look::Stale,
+            ..
+        }) => assert!(!only.message.is_empty()),
+        _ => panic!("a failure shows one error"),
+    }
 }

@@ -10,12 +10,12 @@ use model::sheet::Zoom;
 use reader::epub::{Book, Contents, EpubError};
 use slotmap::{SlotMap, new_key_type};
 
+use crate::file::{Disk, DiskFile, OpenFile};
 use crate::reading::{Found, Notes, Press, ReaderKind, Reading};
 use crate::render::book::{BookFlow, BookTarget, convert};
 use crate::render::document::{Placed, TopItem};
+use crate::render::figures::{Probe, each_image};
 use crate::render::flow::{ImagePlace, LocalImage};
-use crate::render::typeset::{Probe, each_image};
-use crate::text::buffer::Disk;
 use crate::view::layout::{Pane, PaneId};
 use crate::view::tab::Tab;
 use crate::viewer;
@@ -26,13 +26,12 @@ new_key_type! {
 }
 
 pub struct BookFile {
-    pub path: Arc<Path>,
+    pub file: DiskFile<()>,
     pub title: String,
     pub authors: Vec<String>,
     pub contents: Vec<Contents>,
     pub flow: BookFlow,
     pub notes: Notes,
-    pub disk: Disk,
     pub version: u64,
 }
 
@@ -87,26 +86,24 @@ impl BookTab {
 }
 
 impl BookFile {
-    pub fn new(path: &Path, read: BookRead, disk: Disk) -> BookFile {
+    pub fn new(path: Arc<Path>, read: BookRead, disk: Disk) -> BookFile {
         BookFile {
-            path: path.into(),
+            file: DiskFile::new(path, disk, ()),
             title: read.title,
             authors: read.authors,
             contents: read.contents,
             flow: read.flow,
             notes: read.notes,
-            disk,
             version: 0,
         }
     }
 
-    pub fn replace(&mut self, read: BookRead, disk: Disk) {
+    pub fn replace(&mut self, read: BookRead) {
         self.title = read.title;
         self.authors = read.authors;
         self.contents = read.contents;
         self.flow = read.flow;
         self.notes = read.notes;
-        self.disk = disk;
         self.version += 1;
     }
 }
@@ -217,4 +214,18 @@ pub fn press(state: &mut State, pane: PaneId, file: BookId, at: Option<Pressed>,
         }
         (Some(_), _) | (None, _) => {}
     }
+}
+
+impl OpenFile for BookFile {
+    type Revision = ();
+
+    fn file(&self) -> &DiskFile<()> {
+        &self.file
+    }
+
+    fn file_mut(&mut self) -> &mut DiskFile<()> {
+        &mut self.file
+    }
+
+    fn revision(&self) {}
 }

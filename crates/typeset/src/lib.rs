@@ -15,9 +15,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use model::color::{Base16, Palette, Rgb};
+use model::sheet::{PageIndex, PageSize, Spot, Stack};
 pub use model::typeset::{
     Compilation, Diagnostic, Diagnostics, Display, DocumentError, Jump, LineColumn, Origin,
-    PackageFile, PageHash, PageInfo, PagePoint, Pages, SourceFile, Svg, Warning, WarningKind,
+    PackageFile, PageHash, Pages, SourceFile, Svg, Warning, WarningKind,
 };
 pub use model::units::{Pt, Px};
 use typst::diag::{FileError, SourceDiagnostic, Warned};
@@ -305,7 +306,7 @@ impl Typesetter {
         let compiled = self.compile_document(root, main, source);
         let deps = match &compiled {
             Err(DocumentError::OutsideRoot { .. }) => Vec::new(),
-            Ok(_) | Err(DocumentError::Compile(_)) => {
+            Ok(_) | Err(DocumentError::Compile(_) | DocumentError::NoPages) => {
                 let disk = self
                     .world
                     .disk
@@ -320,8 +321,15 @@ impl Typesetter {
                     .collect()
             }
         };
-        let result = compiled.map(|(id, Warned { output, warnings })| {
-            let pages = (output.pages().iter()).map(page_info).collect();
+        let result = compiled.and_then(|(id, Warned { output, warnings })| {
+            let sizes = (output.pages().iter())
+                .map(|page| {
+                    let size = page.frame.size().max(Size::splat(Abs::pt(1.0)));
+                    PageSize::new(size.x.to_pt() as f32, size.y.to_pt() as f32).ok()
+                })
+                .collect::<Option<Vec<PageSize>>>();
+            let stack = sizes.and_then(Stack::new).ok_or(DocumentError::NoPages)?;
+            let hashes = (output.pages().iter()).map(page_hash).collect();
             let drawn = (output.pages().iter().enumerate())
                 .skip(drawn.start)
                 .take(drawn.len())
@@ -340,23 +348,24 @@ impl Typesetter {
                     document: output,
                 },
             );
-            Pages {
-                pages,
+            Ok(Pages {
+                stack,
+                hashes,
                 drawn,
                 warnings,
-            }
+            })
         });
         Compilation { result, deps }
     }
 
     pub fn page(&self, main: &Path, page: usize, hash: PageHash) -> Option<Svg> {
         let page = self.documents.get(main)?.document.pages().get(page)?;
-        (page_info(page).hash == hash).then(|| page_svg(page))
+        (page_hash(page) == hash).then(|| page_svg(page))
     }
 
     /// Where byte `cursor` of `main` landed in its last compiled document; off text, the first
     /// text after it on the same line.
-    pub fn locate(&self, main: &Path, cursor: usize) -> Option<PagePoint> {
+    pub fn locate(&self, main: &Path, cursor: usize) -> Option<Spot> {
         let kept = self.documents.get(main)?;
         let source = &kept.source;
         let lines = source.lines();
@@ -373,12 +382,12 @@ impl Typesetter {
 
     /// What the point `at` on a page of `main`'s last compiled document leads to.
     /// `None` when nothing at the point leads anywhere.
-    pub fn click(&self, main: &Path, at: PagePoint) -> Result<Option<Jump>, LookupError> {
+    pub fn click(&self, main: &Path, at: Spot) -> Result<Option<Jump>, LookupError> {
         let kept =
             (self.documents.get(main)).ok_or_else(|| LookupError::NotCompiled(main.to_owned()))?;
         let position = PagedPosition {
-            page: NonZeroUsize::MIN.saturating_add(at.page),
-            point: Point::new(Abs::pt(at.x.0.into()), Abs::pt(at.y.0.into())),
+            page: NonZeroUsize::MIN.saturating_add(at.page.0),
+            point: Point::new(Abs::pt(at.at.x.into()), Abs::pt(at.at.y.into())),
         };
         Ok(
             match typst_ide::jump_from_click(&self.world, &kept.document, &position) {
@@ -556,13 +565,8 @@ fn equation_baseline(frame: &Frame, offset: Abs) -> Option<Abs> {
     })
 }
 
-fn page_info(page: &Page) -> PageInfo {
-    let size = page.frame.size().max(Size::splat(Abs::pt(1.0)));
-    PageInfo {
-        width: Pt(size.x.to_pt() as f32),
-        height: Pt(size.y.to_pt() as f32),
-        hash: PageHash(typst::utils::hash128(page)),
-    }
+fn page_hash(page: &Page) -> PageHash {
+    PageHash(typst::utils::hash128(page))
 }
 
 fn page_svg(page: &Page) -> Svg {
@@ -656,10 +660,12 @@ pub struct Kept {
     pub document: PagedDocument,
 }
 
-fn page_point(position: &PagedPosition) -> PagePoint {
-    PagePoint {
-        page: position.page.get() - 1,
-        x: Pt(position.point.x.to_pt() as f32),
-        y: Pt(position.point.y.to_pt() as f32),
+fn page_point(position: &PagedPosition) -> Spot {
+    Spot {
+        page: PageIndex(position.page.get() - 1),
+        at: model::geom::Point::new(
+            position.point.x.to_pt() as f32,
+            position.point.y.to_pt() as f32,
+        ),
     }
 }

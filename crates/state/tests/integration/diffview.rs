@@ -15,7 +15,7 @@ use state::sidebar::changes::{self, ListCursor, ListRow};
 use state::sidebar::tree::Fold;
 use state::view::draws::{self, Draws, Part, Rows};
 use state::view::layout::TabPane;
-use state::view::panes::{self, Click};
+use state::view::panes::Click;
 use state::view::scroll;
 use state::view::tab::{Showing, TextTabs};
 use state::view::text_view::Viewport;
@@ -160,7 +160,7 @@ fn hunk_keys_wrap_through_changed_files_visiting_each_once() {
     fs::write(dir.path().join("c.txt"), "a\nb\nc\nd\nE\n").unwrap();
     let mut h = Harness::new(dir.path());
     let file = |h: &Harness| {
-        let path = &h.state.buffers[h.view().buffer()].path;
+        let path = &h.state.buffers[h.view().buffer()].file.path;
         path.file_name().unwrap().to_str().unwrap().to_owned()
     };
     // Sidebar order is staged b, then a and c; b's unstaged entry is not visited again.
@@ -347,7 +347,9 @@ fn changes_sidebar_groups_files_and_acts_on_them() {
             (Group::Changes, "b.txt".to_owned()),
         ]
     );
-    h.run(|state, out| panes::click_changes(state, 3, Click::Double, Pick::Only, out));
+    h.run(|state, out| {
+        state::sidebar::changes::click_changes(state, 3, Click::Double, Pick::Only, out)
+    });
     assert_eq!(h.focused_tabs(), ["±a.txt*", "±b.txt"]);
 
     h.keys("<esc>");
@@ -463,15 +465,21 @@ fn changes_groups_collapse_and_act_as_a_whole() {
     h.keys("s");
     assert_eq!(staged_text(&repo, "a.txt").unwrap(), "a\nB\nc\nd\ne\n");
     assert_eq!(staged_text(&repo, "b.txt").unwrap(), "a\nb\nC\nd\ne\n");
-    h.run(|state, out| panes::changes_action(state, 0, ChangesCommand::Unstage, out));
+    h.run(|state, out| {
+        state::sidebar::changes::changes_action(state, 0, ChangesCommand::Unstage, out)
+    });
     assert_eq!(staged_text(&repo, "a.txt").unwrap(), FIVE);
     assert_eq!(staged_text(&repo, "b.txt").unwrap(), FIVE);
 
     // An entry's `+` button stages just that file; a header click toggles the group.
-    h.run(|state, out| panes::changes_action(state, 3, ChangesCommand::Stage, out));
+    h.run(|state, out| {
+        state::sidebar::changes::changes_action(state, 3, ChangesCommand::Stage, out)
+    });
     assert_eq!(staged_text(&repo, "b.txt").unwrap(), "a\nb\nC\nd\ne\n");
     assert_eq!(staged_text(&repo, "a.txt").unwrap(), FIVE);
-    h.run(|state, out| panes::click_changes(state, 0, Click::Single, Pick::Only, out));
+    h.run(|state, out| {
+        state::sidebar::changes::click_changes(state, 0, Click::Single, Pick::Only, out)
+    });
     assert_eq!(
         h.state.changes.folds[Group::Staged as usize],
         Fold::Collapsed
@@ -517,7 +525,9 @@ fn a_clean_repository_still_lists_staged_and_unstaged_groups() {
         ]
     );
     // The cursor rests on the first header, and a click there folds it.
-    h.run(|state, out| panes::click_changes(state, 0, Click::Single, Pick::Only, out));
+    h.run(|state, out| {
+        state::sidebar::changes::click_changes(state, 0, Click::Single, Pick::Only, out)
+    });
     assert_eq!(
         h.state.changes.folds[Group::Staged as usize],
         Fold::Collapsed
@@ -570,7 +580,9 @@ fn picked_changes_stage_and_unstage_together() {
     h.keys("<space>g");
     // Rows: Staged header 0, Changes header 1, then a, b, c, d at 2..=5.
     let click = |h: &mut Harness, row, pick| {
-        h.run(|state, out| panes::click_changes(state, row, Click::Single, pick, out))
+        h.run(|state, out| {
+            state::sidebar::changes::click_changes(state, row, Click::Single, pick, out)
+        })
     };
     click(&mut h, 2, Pick::Only);
     click(&mut h, 4, Pick::Toggle);

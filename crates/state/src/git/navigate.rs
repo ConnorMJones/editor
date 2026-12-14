@@ -8,9 +8,10 @@ use model::mode::Mode;
 use model::notice::Notice;
 
 use crate::apply::count_of;
+use crate::file::Target;
 use crate::git::diff::{Bases, Diff, Hunk, Side, next_hunk, prev_hunk};
 use crate::project::path::RelPath;
-use crate::text::buffer::{Buffer, BufferId, Target};
+use crate::text::buffer::{Buffer, BufferId};
 use crate::view::layout::PaneId;
 use crate::view::layout::{TabLayout, TabPane};
 use crate::view::panes::Arrive;
@@ -165,7 +166,7 @@ pub fn goto_hunk(state: &mut State, target: HunkTarget, out: &mut Vec<Effect>) {
         // Past the ends: the next or previous changed file in sidebar order.
         None => {
             let root = state.project.root.path();
-            let current = RelPath::new(root, &state.buffers[buffer].path).ok();
+            let current = RelPath::new(root, &state.buffers[buffer].file.path).ok();
             let neighbour = match &state.project.git {
                 Repo::Found { snapshot, .. } => snapshot.neighbour(current.as_ref(), direction),
                 Repo::Unknown | Repo::None => None,

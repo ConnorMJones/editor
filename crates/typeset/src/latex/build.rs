@@ -429,15 +429,14 @@ fn collect(
     reads.sort_unstable();
     reads.dedup();
     let copies = job.out.join(UNSAVED);
-    let mut synctex = std::fs::read_to_string(dir.join(format!("{stem}.synctex")))
-        .map(|text| synctex::parse(&text))
+    // An unsaved buffer is read from its copy, which stands for the file it copies.
+    let classify = |path: &Path| match path.strip_prefix(&copies) {
+        Ok(inside) => SourceFile::Project(job.main.root().join(inside)),
+        Err(_) => hooks::source_file(path, job.main.root(), &tree.root),
+    };
+    let synctex = std::fs::read_to_string(dir.join(format!("{stem}.synctex")))
+        .map(|text| synctex::parse(&text, classify))
         .unwrap_or_default();
-    for (_, path) in &mut synctex.inputs {
-        match path.strip_prefix(&copies) {
-            Ok(inside) => *path = job.main.root().join(inside),
-            Err(_) => {}
-        }
-    }
     Ok(Collected {
         terminal,
         report,

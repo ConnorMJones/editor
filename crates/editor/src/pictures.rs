@@ -13,6 +13,7 @@ use helix_core::SmallVec;
 use model::picture::{Encoding, Picture, Source};
 use model::units::Rung;
 
+use crate::budget::{self, Held, Images};
 use crate::workspace::Workspace;
 
 pub const PICTURE_BYTES_KEPT: usize = 256 << 20;
@@ -270,17 +271,29 @@ pub fn evict(pictures: &mut Pictures, window: &mut Window, cx: &mut App) {
             (Decoded::Failed, false) => false,
             (Decoded::Failed, true) | (Decoded::Pending | Decoded::Ready(_), _) => true,
         });
-    let trimmed = crate::budget::keep_within(
-        &mut pictures.entries,
-        PICTURE_BYTES_KEPT,
-        |entry| frame.saturating_sub(entry.drawn),
-        |entry| match &entry.image {
-            Decoded::Ready(image) => Some(image),
-            Decoded::Pending | Decoded::Failed => None,
-        },
-        window,
-        cx,
-    );
+    let trimmed = budget::keep_within(pictures, PICTURE_BYTES_KEPT, window, cx);
     let _span = tracing::trace_span!("pictures kept", bytes = trimmed.kept).entered();
     pictures.frame += 1;
+}
+
+impl Images for Pictures {
+    type Key = PictureKey;
+
+    fn held(&self) -> impl Iterator<Item = Held<PictureKey>> {
+        (self.entries.iter()).filter_map(|(key, entry)| match &entry.image {
+            Decoded::Ready(image) => Some(Held {
+                key: key.clone(),
+                age: self.frame.saturating_sub(entry.drawn),
+                bytes: budget::bytes(image),
+            }),
+            Decoded::Pending | Decoded::Failed => None,
+        })
+    }
+
+    fn remove(&mut self, key: &PictureKey) -> Option<Arc<RenderImage>> {
+        match self.entries.remove(key)?.image {
+            Decoded::Ready(image) => Some(image),
+            Decoded::Pending | Decoded::Failed => None,
+        }
+    }
 }

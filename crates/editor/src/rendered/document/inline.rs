@@ -11,8 +11,8 @@ use model::typeset::{Display, Svg};
 use model::units::Px;
 use state::book::Pressed;
 use state::reading::{Press, Taps};
+use state::render::figures::Render;
 use state::render::markdown::{Emphasis, Figure, FigureKind, Inline, Span, SpanKind};
-use state::render::typeset::Render;
 use state::view::layout::PaneId;
 
 use super::super::update;
@@ -22,6 +22,7 @@ use super::{Draw, Drawable};
 use crate::fonts::{Fonts, hsla};
 use crate::pictures::picture_canvas;
 use crate::workspace::Workspace;
+use crate::workspace::{Drag, PaneHeld};
 
 fn follow_link<O: Drawable>(
     workspace: &WeakEntity<Workspace>,
@@ -108,6 +109,15 @@ pub fn inline<O: Drawable>(
                             .index_for_position(at)
                             .unwrap_or_else(|nearest| nearest);
                         update(&workspace, window, cx, |this| {
+                            match press {
+                                Press::Down(_) => {
+                                    this.drag = Drag::Pane {
+                                        pane,
+                                        held: PaneHeld::Book(book),
+                                    }
+                                }
+                                Press::Move | Press::Up | Press::Cancel => {}
+                            }
                             let at = Pressed { block: index, byte };
                             state::book::press(&mut this.state, pane, book, Some(at), press)
                         });

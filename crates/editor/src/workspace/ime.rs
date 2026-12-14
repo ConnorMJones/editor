@@ -2,17 +2,8 @@
 
 use std::ops::Range;
 
-use gpui::{Bounds, Context, EntityInputHandler, Pixels, UTF16Selection, Window, point};
-use helix_core::visual_offset_from_anchor;
-use state::git::conflict;
-use state::git::diffview::{Left, RIGHT};
+use gpui::{Bounds, Context, EntityInputHandler, Pixels, UTF16Selection, Window};
 use state::input;
-use state::view::layout::TabPane;
-use state::view::text_view::Sideways;
-
-use state::view::display::{self, Gutter, Indent};
-use state::view::scroll;
-use state::view::tab::{Beside, Showing};
 
 use super::Workspace;
 
@@ -82,57 +73,11 @@ impl EntityInputHandler for Workspace {
     fn bounds_for_range(
         &mut self,
         _range: Range<usize>,
-        element_bounds: Bounds<Pixels>,
+        _element_bounds: Bounds<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let state = &self.state;
-        let shown = state.layout.focused().active_text()?;
-        let view = shown.text();
-        let doc = &state.buffers[view.buffer()].doc;
-        let text = doc.text.slice(..);
-        let (padding, gutter_lines) = match shown.showing() {
-            Showing::Document(_, _, Beside::Alone) | Showing::Pages(_, _, Beside::Alone, _) => {
-                return None;
-            }
-            Showing::Source(_)
-            | Showing::Document(_, _, Beside::Source(..))
-            | Showing::Pages(_, _, Beside::Source(..), _) => {
-                (conflict::padding(doc), text.len_lines())
-            }
-            Showing::Diff(_, diff) => (
-                diff.align.sides[RIGHT].padding(),
-                match &diff.left {
-                    Left::Head { doc: head, .. } => text.len_lines().max(head.text.len_lines()),
-                    Left::Pending | Left::Absent | Left::Parsing { .. } => text.len_lines(),
-                },
-            ),
-        };
-        let viewport = view.scroll.viewport;
-        let format = display::text_format(view.scroll, Indent::of(doc, &state.languages));
-        let (pos, _) = visual_offset_from_anchor(
-            text,
-            view.scroll.anchor,
-            view.selection.primary().cursor(text),
-            &format,
-            &scroll::annotations(text, padding),
-            (viewport.rows as isize + view.scroll.rows).max(0) as usize,
-        )
-        .ok()?;
-        let row = pos.row as isize - view.scroll.rows;
-        let cell = self.fonts.cell;
-        let shown = match view.scroll.sideways {
-            Sideways::Wrapped => pos.col,
-            Sideways::Unwrapped { left } => pos.col.saturating_sub(left as usize),
-        };
-        let col = Gutter::new(gutter_lines).cols as usize + shown;
-        Some(Bounds::new(
-            point(
-                element_bounds.origin.x + cell.width * col as f32,
-                element_bounds.origin.y + cell.height * row as f32,
-            ),
-            cell,
-        ))
+        self.areas.caret.get()
     }
 
     fn character_index_for_point(

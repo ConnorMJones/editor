@@ -2,6 +2,7 @@ use std::fs;
 
 use model::notice::Notice;
 use state::apply::Force;
+use state::file::OpenFile;
 use state::input::picker::Items;
 use state::project::session::{self, Session, SessionError};
 use state::sidebar::Pick;
@@ -32,13 +33,13 @@ fn tree_click(h: &mut Harness, path: &str, click: Click) {
         let row = row(&h.state, dir);
         match h.state.tree.dirs.get(dir) {
             Some(listing) if listing.fold == state::sidebar::tree::Fold::Expanded => {}
-            Some(_) | None => {
-                h.run(|state, out| panes::click_tree(state, row, Click::Single, Pick::Only, out))
-            }
+            Some(_) | None => h.run(|state, out| {
+                state::sidebar::tree::click_tree(state, row, Click::Single, Pick::Only, out)
+            }),
         }
     }
     let row = row(&h.state, path);
-    h.run(|state, out| panes::click_tree(state, row, click, Pick::Only, out));
+    h.run(|state, out| state::sidebar::tree::click_tree(state, row, click, Pick::Only, out));
 }
 
 fn row(state: &State, path: &str) -> usize {
@@ -54,6 +55,7 @@ fn open_names(h: &Harness) -> Vec<String> {
     let mut names: Vec<String> = (h.state.buffers.values())
         .map(|buffer| {
             buffer
+                .file
                 .path
                 .file_name()
                 .unwrap()
@@ -106,7 +108,7 @@ fn modified_previews_are_kept_and_never_replaced() {
     assert_eq!(h.focused_tabs(), ["a.txt"]);
     tree_click(&mut h, "b.txt", Click::Single);
     assert_eq!(h.focused_tabs(), ["a.txt", "b.txt*"]);
-    assert!(h.state.buffers[h.buffer("a.txt")].doc.is_modified());
+    assert!(h.state.buffers[h.buffer("a.txt")].is_modified());
 
     // A modified buffer opened from the tree in another pane opens permanently.
     h.keys("<C-w>v");

@@ -244,27 +244,28 @@ fn a_resumed_run_matches_a_fresh_one() {
 fn a_dropped_session_leaves_no_thread_or_socket_behind() {
     let tex = tex();
     let project = Project::new(&[("main.tex", prose(PAPER, 2))], Engine::PdfTex);
-    let threads = || std::fs::read_dir("/proc/self/task").unwrap().count();
-    let sockets = || {
+    let threads = |number: u64| {
+        let name = format!("texfork-{number}");
+        (std::fs::read_dir("/proc/self/task").unwrap().flatten())
+            .filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok())
+            .filter(|comm| comm.trim_end() == name)
+            .count()
+    };
+    let socket = |number: u64| {
         let dir = std::env::var_os("XDG_RUNTIME_DIR")
             .map(|dir| PathBuf::from(dir).join("edt"))
             .unwrap_or_else(|| std::env::temp_dir().join("edt"));
-        let mine = format!("texfork-{}-", std::process::id());
-        (std::fs::read_dir(dir).into_iter().flatten().flatten())
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&mine))
-            .count()
+        dir.join(format!("texfork-{}-{number}.sock", std::process::id()))
     };
-    drop(project.session(tex, Checkpoints::On, Resume::default()));
+    let session = project.session(tex, Checkpoints::On, Resume::default());
+    let number = session.number;
+    assert!(threads(number) > 0, "a live session has named threads");
+    assert!(socket(number).exists(), "a live session has its socket");
+    drop(session);
     std::thread::sleep(Duration::from_millis(200));
-    let (before, sockets_before) = (threads(), sockets());
-    for _ in 0..3 {
-        drop(project.session(tex, Checkpoints::On, Resume::default()));
-    }
-    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(threads(number), 0, "the dropped session's threads end");
     assert!(
-        threads() <= before,
-        "{} threads after, {before} before",
-        threads()
+        !socket(number).exists(),
+        "the dropped session's socket is gone"
     );
-    assert_eq!(sockets(), sockets_before);
 }

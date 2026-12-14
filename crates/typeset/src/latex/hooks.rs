@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use model::latex::{TexName, Wanted};
 use model::typeset::{Diagnostic, LineColumn, Origin, SourceFile, Warning, WarningKind};
@@ -33,20 +33,7 @@ pub fn read(output: &str, root: &Path, tree: &Path) -> Report {
     let _span = tracing::info_span!("latex report", bytes = output.len()).entered();
     let mut report = Report::default();
     let mut stack: Vec<&str> = Vec::new();
-    let file_of = |name: &str| -> SourceFile {
-        let path = Path::new(name.strip_prefix("./").unwrap_or(name));
-        match (path.is_absolute(), path.starts_with(tree)) {
-            (true, true) => SourceFile::TexTree(path.to_owned()),
-            (true, false) => match path.strip_prefix(root) {
-                Ok(inside) => SourceFile::Project(root.join(inside)),
-                Err(_) => SourceFile::TexTree(path.to_owned()),
-            },
-            (false, _) => match root.join(path).is_file() {
-                true => SourceFile::Project(root.join(path)),
-                false => SourceFile::TexTree(PathBuf::from(path)),
-            },
-        }
-    };
+    let file_of = |name: &str| source_file(Path::new(name), root, tree);
     let at = |file: &str, line: usize| {
         let place = LineColumn {
             line: line.saturating_sub(1),
@@ -160,4 +147,20 @@ pub fn read(output: &str, root: &Path, tree: &Path) -> Report {
     report.wanted.dedup();
     report.warnings.sort_by_key(|warning| warning.kind);
     report
+}
+
+// A path TeX names is the project's when it is under the root or found from it; else the tree's.
+pub fn source_file(name: &Path, root: &Path, tree: &Path) -> SourceFile {
+    let path = name.strip_prefix("./").unwrap_or(name);
+    match (path.is_absolute(), path.starts_with(tree)) {
+        (true, true) => SourceFile::TexTree(path.to_owned()),
+        (true, false) => match path.strip_prefix(root) {
+            Ok(inside) => SourceFile::Project(root.join(inside)),
+            Err(_) => SourceFile::TexTree(path.to_owned()),
+        },
+        (false, _) => match root.join(path).is_file() {
+            true => SourceFile::Project(root.join(path)),
+            false => SourceFile::TexTree(path.to_owned()),
+        },
+    }
 }

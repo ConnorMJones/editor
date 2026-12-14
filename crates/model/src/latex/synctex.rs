@@ -1,13 +1,16 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::geom::{Point, Surface};
 use crate::latex::sources::lexical;
+use crate::sheet::{PageIndex, Spot};
+use crate::typeset::{Jump, LineColumn, SourceFile};
 
 pub const SP_PER_PT: f32 = 65536.0;
 pub const BP_PER_PT: f32 = 72.0 / 72.27;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SyncTex {
-    pub inputs: Vec<(u32, PathBuf)>,
+    pub inputs: Vec<(u32, SourceFile)>,
     pub pages: Vec<Vec<Record>>,
 }
 
@@ -26,17 +29,9 @@ pub enum Shape {
     Point,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SourceLine {
-    pub file: PathBuf,
-    pub line: u32,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
-    pub page: usize,
-    pub x: f32,
-    pub y: f32,
+    pub at: Spot,
     pub fit: Fit,
 }
 
@@ -46,7 +41,7 @@ pub enum Fit {
     Nearest,
 }
 
-pub fn parse(text: &str) -> SyncTex {
+pub fn parse(text: &str, classify: impl Fn(&Path) -> SourceFile) -> SyncTex {
     let mut synctex = SyncTex::default();
     let (mut unit, mut magnification, mut offset) = (1.0_f32, 1000.0_f32, (0.0_f32, 0.0_f32));
     let mut page: Option<usize> = None;
@@ -103,8 +98,11 @@ pub fn parse(text: &str) -> SyncTex {
                 let number = |value: &str| value.trim().parse::<f32>().ok();
                 match line.split_once(':') {
                     Some(("Input", rest)) => match rest.split_once(':') {
-                        Some((tag, path)) => (synctex.inputs)
-                            .extend(tag.parse().ok().map(|tag| (tag, lexical(Path::new(path))))),
+                        Some((tag, path)) => (synctex.inputs).extend(
+                            tag.parse()
+                                .ok()
+                                .map(|tag| (tag, classify(&lexical(Path::new(path))))),
+                        ),
                         None => {}
                     },
                     Some(("Unit", value)) => unit = number(value).unwrap_or(unit),
@@ -122,8 +120,9 @@ pub fn parse(text: &str) -> SyncTex {
 }
 
 impl SyncTex {
-    pub fn source(&self, page: usize, x: f32, y: f32) -> Option<SourceLine> {
-        let records = self.pages.get(page)?;
+    pub fn source(&self, page: PageIndex, at: Point<Surface>) -> Option<Jump> {
+        let (x, y) = (at.x, at.y);
+        let records = self.pages.get(page.0)?;
         let around = (records.iter())
             .filter_map(|record| match record.shape {
                 Shape::Line {
@@ -162,16 +161,20 @@ impl SyncTex {
                 })?,
         };
         let file = (self.inputs.iter()).find(|(tag, _)| *tag == best.input)?;
-        Some(SourceLine {
+        Some(Jump::Source {
             file: file.1.clone(),
-            line: best.line,
+            at: LineColumn {
+                line: (best.line as usize).saturating_sub(1),
+                column: 0,
+            },
         })
     }
 
-    pub fn place(&self, file: &Path, line: u32) -> Option<Place> {
-        let file = lexical(file);
+    // `line` counts from zero, as the editor does.
+    pub fn place(&self, file: &Path, line: usize) -> Option<Place> {
+        let (file, line) = (lexical(file), line as u32 + 1);
         let tags: Vec<u32> = (self.inputs.iter())
-            .filter(|(_, path)| *path == file)
+            .filter(|(_, input)| matches!(input, SourceFile::Project(path) if *path == file))
             .map(|(tag, _)| *tag)
             .collect();
         let records = || {
@@ -179,18 +182,23 @@ impl SyncTex {
                 .flat_map(|(page, records)| records.iter().map(move |record| (page, record)))
                 .filter(|(_, record)| tags.contains(&record.input))
         };
-        let ((page, record), fit) = match records().find(|(_, record)| record.line == line) {
-            Some(exact) => (exact, Fit::Exact),
-            None => (
+        // A line before the first one drawn, such as the preamble, goes to where drawing starts.
+        let first = records().next()?;
+        let ((page, record), fit) = match (records().find(|(_, record)| record.line == line), first)
+        {
+            (Some(exact), _) => (exact, Fit::Exact),
+            (None, (_, start)) if line < start.line => (first, Fit::Nearest),
+            (None, _) => (
                 records()
                     .min_by_key(|(_, record)| (record.line.abs_diff(line), record.line < line))?,
                 Fit::Nearest,
             ),
         };
         Some(Place {
-            page,
-            x: record.x,
-            y: record.y,
+            at: Spot {
+                page: PageIndex(page),
+                at: Point::new(record.x, record.y),
+            },
             fit,
         })
     }

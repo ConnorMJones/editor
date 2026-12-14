@@ -13,22 +13,23 @@ use model::geom::{Point, Vector};
 use model::picture::Picture;
 use model::sheet::{Measure, PageIndex, SheetView, Stack, Viewport};
 use model::typeset::{PageHash, Svg};
+use reader::pdf::Document;
 use slotmap::Key as _;
 use state::State;
 use state::render::latex::Shown;
 use state::render::pages::{Look, Status, status};
-use state::render::typeset::{Compiled, PageSvg};
+use state::render::typst::{Compiled, PageSvg};
 use state::view::layout::PaneId;
 use state::view::sheet::Wheel;
 use state::view::sheet::{Sheeted, Stacked};
 use state::viewer::ImageFile;
 
 use crate::fonts::hsla;
-use crate::page_tiles::{Content, PageOnScreen, TileShown, tiles_for};
+use crate::page_tiles::{Content, PageOnScreen, TileShown, shown_pages};
 use crate::pane_space;
 use crate::pictures::{Drawn, cached, decoded, paint_picture};
 use crate::rendered::update;
-use crate::workspace::Workspace;
+use crate::workspace::{Drag, Workspace};
 
 /// Wheel pixels per doubling of the zoom.
 pub const WHEEL_PER_DOUBLING: f32 = 400.0;
@@ -199,6 +200,7 @@ impl Element for SheetElement {
     ) -> Option<Prepared> {
         let pane = self.pane;
         let viewport = pane_space::viewport(bounds)?;
+        (self.workspace.read(cx).areas.surfaces.borrow_mut()).insert(pane, bounds);
         let last = sheet(&self.workspace.read(cx).state, pane)?.last;
         pane_space::report_measure(&self.workspace, pane, viewport, last, window, cx);
         let workspace = self.workspace.read(cx);
@@ -235,13 +237,45 @@ impl Element for SheetElement {
                 Some(PageWanted { area, art })
             })
             .collect();
-        let (look, clicks) = match pages {
-            Pages::Typst(_, look) => (look, Clicks::GoToSource),
-            Pages::Latex(_, _, look) => (look, Clicks::GoToSource),
+        let (look, clicks) = match &pages {
+            Pages::Typst(_, look) => (*look, Clicks::GoToSource),
+            Pages::Latex(_, _, look) => (*look, Clicks::GoToSource),
             Pages::Image(_) => (Look::Current, Clicks::Nothing),
         };
         let (pictures, entity) = (workspace.pictures.clone(), self.workspace.downgrade());
         let page_tiles = workspace.page_tiles.clone();
+        // PDF pages fetch their neighbours ahead together; pictures decode one by one.
+        let on_screen: SmallVec<[PageOnScreen; 4]> = (shown.iter())
+            .filter_map(|wanted| match &wanted.art {
+                Art::Pdf(page) => Some(page.clone()),
+                Art::Picture { .. } => None,
+            })
+            .collect();
+        let source = |page: usize| match &pages {
+            Pages::Latex(shown, replaced, _) => {
+                let source = shown.page(page)?;
+                let content = Content::Hashed {
+                    hash: source.hash,
+                    before: replaced.get(page).copied(),
+                };
+                Some((page, source.pdf.clone(), content))
+            }
+            Pages::Typst(..) | Pages::Image(_) => None,
+        };
+        let ends =
+            (on_screen.first().zip(on_screen.last())).map(|(first, last)| (first.page, last.page));
+        let neighbours: SmallVec<[(usize, Arc<Document>, Content); 2]> = (ends.into_iter())
+            .flat_map(|(first, last)| [first.checked_sub(1), Some(last + 1)])
+            .flatten()
+            .filter_map(source)
+            .collect();
+        let around = |page: usize| {
+            (neighbours.iter())
+                .find(|(at, ..)| *at == page)
+                .map(|(_, document, content)| (document.clone(), *content))
+        };
+        let mut tiles =
+            (shown_pages(&page_tiles, &entity, &on_screen, bounds, around, window, cx)).into_iter();
         let pages = (shown.into_iter())
             .map(|PageWanted { area, art }| PageShown {
                 area,
@@ -261,14 +295,7 @@ impl Element for SheetElement {
                             before.and_then(|before| cached(&pictures, &Drawn::Picture(before)))
                         }),
                     ),
-                    Art::Pdf(on_screen) => Painted::Tiles(tiles_for(
-                        &page_tiles,
-                        &entity,
-                        &on_screen,
-                        bounds,
-                        window,
-                        cx,
-                    )),
+                    Art::Pdf(_) => Painted::Tiles(tiles.next().unwrap_or_default()),
                 },
             })
             .collect();
@@ -341,6 +368,24 @@ impl Element for SheetElement {
             }),
             Clicks::Nothing => {}
         }
+        window.on_mouse_event({
+            let (workspace, hitbox) = (self.workspace.downgrade(), prepared.hitbox.clone());
+            move |event: &MouseDownEvent, phase, window, cx| match (
+                phase,
+                event.button,
+                hitbox.is_hovered(window),
+            ) {
+                (DispatchPhase::Bubble, MouseButton::Middle, true) => {
+                    let _ = workspace.update(cx, |this, _| {
+                        this.drag = Drag::Pan {
+                            pane,
+                            last: event.position,
+                        }
+                    });
+                }
+                (DispatchPhase::Bubble | DispatchPhase::Capture, ..) => {}
+            }
+        });
         window.on_mouse_event({
             let (workspace, hitbox) = (self.workspace.downgrade(), prepared.hitbox);
             move |event: &ScrollWheelEvent, phase, window, cx| match (

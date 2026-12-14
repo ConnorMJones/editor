@@ -122,7 +122,7 @@ impl Element for PreviewElement {
                     Some(PreviewSource::File { path, line }) => {
                         // An open buffer shows its unsaved edits.
                         let buffered = state.buffers.values().find(|open_buffer| {
-                            open_buffer.path.strip_prefix(root).ok()
+                            open_buffer.file.path.strip_prefix(root).ok()
                                 == Some(Path::new(path.as_str()))
                         });
                         match (buffered, open.previews.get(path)) {

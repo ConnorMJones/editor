@@ -127,7 +127,7 @@ fn on<D: Drawing>(
     mode: &mut Mode,
     land: impl FnOnce(&D, LayerIndex) -> Option<Landed<D::Target>>,
 ) -> Result<(), Notice> {
-    let drawing = file.edited.drawing();
+    let drawing = file.edited.get();
     let outcome = match (phase, &mut hand.doing) {
         (PenPhase::Down(..), Doing::Typing(open)) => {
             match land(drawing, hand.layer) {

@@ -21,7 +21,7 @@ use state::view::panes::{self, Arrive};
 use state::{Focus, Repo, Sidebar, SidebarWidth};
 
 use super::pane_tree::{DIVIDER, divider};
-use super::{Drag, Workspace};
+use super::{Drag, Menu, Workspace};
 use crate::fonts::{Fonts, hsla};
 
 /// Sizes in ems of the interface font.
@@ -280,7 +280,7 @@ impl Workspace {
                                 base.text_color(hsla(theme.muted))
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
-                                            panes::click_changes(
+                                            state::sidebar::changes::click_changes(
                                                 &mut this.state,
                                                 row,
                                                 panes::Click::Single,
@@ -397,7 +397,7 @@ impl Workspace {
                                     )
                                     .on_click(cx.listener(
                                         move |this, event: &ClickEvent, window, cx| {
-                                            panes::click_changes(
+                                            state::sidebar::changes::click_changes(
                                                 &mut this.state,
                                                 row,
                                                 panes::Click::of(event.click_count()),
@@ -450,10 +450,10 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    this.tree_menu = Some(TreeMenu {
+                    this.menu = Some(Menu::Tree(TreeMenu {
                         target: TreeTarget::Root,
                         at: event.position,
-                    });
+                    }));
                     cx.notify();
                 }),
             )
@@ -474,7 +474,7 @@ impl Workspace {
             )
             .on_drop(cx.listener(|this, dragged: &DraggedEntry, window, cx| {
                 this.tree_drop = TreeDrop::Away;
-                panes::move_entry(
+                state::sidebar::tree::move_entry(
                     &mut this.state,
                     dragged.path.clone(),
                     TreeTarget::Root,
@@ -533,10 +533,10 @@ impl Workspace {
                                     .on_mouse_down(
                                         MouseButton::Right,
                                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                            this.tree_menu = Some(TreeMenu {
+                                            this.menu = Some(Menu::Tree(TreeMenu {
                                                 target: TreeTarget::Row(index),
                                                 at: event.position,
-                                            });
+                                            }));
                                             cx.stop_propagation();
                                             cx.notify();
                                         }),
@@ -570,7 +570,7 @@ impl Workspace {
                                     .on_drop(cx.listener(
                                         move |this, dragged: &DraggedEntry, window, cx| {
                                             this.tree_drop = TreeDrop::Away;
-                                            panes::move_entry(
+                                            state::sidebar::tree::move_entry(
                                                 &mut this.state,
                                                 dragged.path.clone(),
                                                 TreeTarget::Row(index),
@@ -583,7 +583,7 @@ impl Workspace {
                                     .on_click(cx.listener(
                                         move |this, event: &ClickEvent, window, cx| {
                                             let click = panes::Click::of(event.click_count());
-                                            panes::click_tree(
+                                            state::sidebar::tree::click_tree(
                                                 &mut this.state,
                                                 index,
                                                 click,
@@ -667,7 +667,9 @@ pub fn list_row_base(theme: &Theme, fonts: &Fonts, row: usize, picked: Picked) -
 
 impl Workspace {
     pub fn tree_menu(&self, cx: &mut Context<Self>) -> Option<Deferred> {
-        let menu = self.tree_menu.as_ref()?;
+        let Some(Menu::Tree(menu)) = self.menu.as_ref() else {
+            return None;
+        };
         let theme = &self.theme;
         let fonts = &self.fonts;
         let target = menu.target;
@@ -690,8 +692,13 @@ impl Workspace {
                 .rounded_sm()
                 .hover(move |style| style.bg(hover))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.tree_menu = None;
-                    panes::tree_action(&mut this.state, target, action, &mut this.effects);
+                    this.menu = None;
+                    state::sidebar::tree::tree_action(
+                        &mut this.state,
+                        target,
+                        action,
+                        &mut this.effects,
+                    );
                     window.focus(&this.focus, cx);
                     this.changed(cx);
                 }))
@@ -715,7 +722,7 @@ impl Workspace {
                         .text_size(fonts.ui_size)
                         .text_color(hsla(theme.text))
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.tree_menu = None;
+                            this.menu = None;
                             cx.notify();
                         }))
                         .children(items),
@@ -751,7 +758,12 @@ pub fn row_button(
         .hover(move |style| style.bg(hover).text_color(text))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            panes::changes_action(&mut this.state, row, command, &mut this.effects);
+            state::sidebar::changes::changes_action(
+                &mut this.state,
+                row,
+                command,
+                &mut this.effects,
+            );
             window.focus(&this.focus, cx);
             this.changed(cx);
         }))

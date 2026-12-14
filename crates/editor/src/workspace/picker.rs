@@ -6,11 +6,11 @@ use gpui::{
     ClickEvent, Context, Div, MouseButton, Stateful, Window, div, prelude::*, uniform_list,
 };
 use model::command::PickerCommand;
+use state::Overlay;
 use state::input::keymap::{self, Context as KeyContext};
 use state::input::picker::{Grep, Items, PALETTE, Referrers, Search};
 use state::literature;
 use state::reading::ReaderKind;
-use state::{Overlay, view::panes};
 
 use super::Workspace;
 use crate::fonts::hsla;
@@ -155,7 +155,11 @@ impl Workspace {
                             .bg(bg)
                             .hover(|style| style.bg(hsla(theme.chrome.hover)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                panes::click_picker(&mut this.state, row, &mut this.effects);
+                                state::input::picker::click_picker(
+                                    &mut this.state,
+                                    row,
+                                    &mut this.effects,
+                                );
                                 window.focus(&this.focus, cx);
                                 this.changed(cx);
                             }))
@@ -209,7 +213,11 @@ impl Workspace {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
-                        panes::picker(&mut this.state, PickerCommand::Cancel, &mut this.effects);
+                        state::input::picker::command(
+                            &mut this.state,
+                            PickerCommand::Cancel,
+                            &mut this.effects,
+                        );
                         this.changed(cx);
                     }),
                 )

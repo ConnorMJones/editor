@@ -7,9 +7,9 @@ use gpui::{
 };
 use model::window::Side;
 use slotmap::Key as _;
+use state::view::drop::Dragged;
 use state::view::layout::PaneId;
 use state::view::layout::{DropOn, PanePoint, Zone};
-use state::view::panes::{self, Dragged};
 
 use super::Workspace;
 use super::sidebar::DraggedEntry;
@@ -132,7 +132,7 @@ impl Workspace {
                 at: (self.state.layout.panes().get(pane)).map_or(0, |shown| shown.items().len()),
             },
         };
-        panes::dropped(&mut self.state, dragged, on, &mut self.effects);
+        state::view::drop::dropped(&mut self.state, dragged, on, &mut self.effects);
         window.focus(&self.focus, cx);
         self.changed(cx);
     }
@@ -146,7 +146,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.drop_zone = None;
-        panes::dropped(
+        state::view::drop::dropped(
             &mut self.state,
             dragged,
             DropOn::Tabs { pane, at },

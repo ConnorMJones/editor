@@ -84,7 +84,7 @@ pub fn hunk_op(state: &mut State, op: HunkOp, out: &mut Vec<Effect>) {
         }
         Bases::NoRepo | Bases::Untracked => {
             state.notice = Some(Notice::NotTracked {
-                path: entry.path.clone(),
+                path: entry.file.path.to_path_buf(),
             });
             return;
         }
@@ -110,7 +110,7 @@ pub fn hunk_op(state: &mut State, op: HunkOp, out: &mut Vec<Effect>) {
                 .collect()
         }
     };
-    let path = entry.path.clone();
+    let path = entry.file.path.to_path_buf();
     let expected = tracked.index.oid();
     let write = |onto: &Rope, side: Side| splice(&tracked.index.text(), onto, picked.iter(), side);
     let write_job = |state: &mut State, text: Rope| {

@@ -1,12 +1,13 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 
 use gpui::{
     Bounds, ClipboardEntry, ClipboardItem, Context, ElementInputHandler, ImageFormat, IntoElement,
-    KeyDownEvent, MouseButton, MouseMoveEvent, Pixels, Render, ResizeEdge, ScrollHandle,
-    ScrollStrategy, UniformListScrollHandle, Window, canvas, div, prelude::*, px,
+    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ResizeEdge,
+    ScrollHandle, ScrollStrategy, UniformListScrollHandle, Window, canvas, div, prelude::*, px,
 };
 use model::config::{SidebarSide, TitleBar, WindowConfig};
 use model::geom::Vector;
@@ -17,11 +18,12 @@ use model::units::Px;
 use model::window::Axis;
 use panes::Shown;
 use slotmap::SecondaryMap;
+use state::drawing::pen::PenPhase;
 use state::git::stage::Discard;
 use state::insert::{self, ImageFrom, ImageInto};
 use state::job::{self, JobResult};
 use state::project::watch::{self, Watcher};
-use state::render::typeset::Request;
+use state::render::typst::Request;
 use state::sidebar::changes::{self};
 use state::sidebar::tree::{self, NewEntry, TreeEdit};
 use state::view::layout::{Node, PaneId, SplitPath, Tabs};
@@ -78,13 +80,12 @@ pub struct Workspace {
     pub tab_scroll: SecondaryMap<PaneId, ScrollHandle>,
     /// Focused pane and active tab last scrolled into view.
     pub shown_tab: Option<(PaneId, usize)>,
-    /// The file tree context menu, opened by a right click at `at`.
-    pub tree_menu: Option<TreeMenu>,
+    // The one open menu, if any.
+    pub menu: Option<Menu>,
     pub tree_drop: TreeDrop,
     pub card_scroll: std::cell::RefCell<
         std::collections::HashMap<(PaneId, jsoncanvas::NodeId), gpui::ScrollHandle>,
     >,
-    pub colour_menu: Option<PaneId>,
     pub rendered: SecondaryMap<PaneId, RenderedPane>,
     pub typeset: mpsc::Sender<Request>,
     pub latex: Arc<state::render::latex::LatexRuntime>,
@@ -100,6 +101,13 @@ pub struct Workspace {
 pub enum SessionFile {
     Disabled,
     At(PathBuf),
+}
+
+pub enum Menu {
+    // The file tree's menu, opened by a right click.
+    Tree(TreeMenu),
+    // A canvas toolbar's colours, for the pane it shows in.
+    Colour(PaneId),
 }
 
 /// Chrome held by the left mouse button.
@@ -119,13 +127,25 @@ pub enum Drag {
         pane: PaneId,
     },
     ScrollThumb {
-        pane: PaneId,
+        bar: scroll_bar::Bar,
         grab: f32,
     },
     Pan {
         pane: PaneId,
         last: gpui::Point<Pixels>,
     },
+    // A press on a pane's content, followed to its release wherever the pointer goes.
+    Pane {
+        pane: PaneId,
+        held: PaneHeld,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneHeld {
+    Ink,
+    // The book's blocks follow the drag themselves; only the release needs the window.
+    Book(state::book::BookId),
 }
 
 #[derive(Default)]
@@ -134,15 +154,16 @@ pub struct Areas {
     pub sidebar: Cell<Bounds<Pixels>>,
     /// The body of each pane showing a split, as last laid out.
     pub splits: RefCell<SecondaryMap<PaneId, Bounds<Pixels>>>,
-    /// Each drawing's body, which pen and mouse positions are measured from.
-    pub drawings: RefCell<SecondaryMap<PaneId, Bounds<Pixels>>>,
-    pub scroll_bars: RefCell<SecondaryMap<PaneId, Bounds<Pixels>>>,
+    // Each pages or canvas body, which pointer positions are measured from.
+    pub surfaces: RefCell<SecondaryMap<PaneId, Bounds<Pixels>>>,
+    pub caret: Cell<Option<Bounds<Pixels>>>,
+    pub scroll_bars: RefCell<HashMap<scroll_bar::Bar, scroll_bar::Track>>,
 }
 
 impl Workspace {
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        // Any key dismisses the tree menu; keys keep their usual meaning.
-        self.tree_menu = None;
+        // Any key dismisses an open menu; keys keep their usual meaning.
+        self.menu = None;
         let Some(key) = crate::input::translate(&event.keystroke) else {
             return;
         };
@@ -213,6 +234,33 @@ impl Workspace {
         cx.notify();
     }
 
+    // The left button came up: a held pane hears its release, and nothing stays held.
+    fn released(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        match std::mem::replace(&mut self.drag, Drag::Idle) {
+            Drag::Pane {
+                pane,
+                held: PaneHeld::Ink,
+            } => match crate::drawing::sample(self, pane, at, crate::drawing::now(), None, None) {
+                Some(sample) => crate::drawing::input(self, pane, PenPhase::Up, sample, cx),
+                None => {}
+            },
+            Drag::Pane {
+                pane,
+                held: PaneHeld::Book(book),
+            } => {
+                state::book::press(&mut self.state, pane, book, None, state::reading::Press::Up);
+                self.changed(cx);
+            }
+            Drag::Idle
+            | Drag::Title
+            | Drag::Sidebar
+            | Drag::Divider { .. }
+            | Drag::Split { .. }
+            | Drag::ScrollThumb { .. }
+            | Drag::Pan { .. } => {}
+        }
+    }
+
     pub fn on_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         watch::changed(&mut self.state, paths, &mut self.effects);
         self.flush(cx);
@@ -228,7 +276,7 @@ impl Workspace {
                     pane,
                     last: event.position,
                 };
-                let Some((_, viewport)) = crate::drawing::on_pane(self, pane, event.position)
+                let Some((_, viewport)) = crate::pane_space::on_pane(self, pane, event.position)
                 else {
                     return;
                 };
@@ -236,9 +284,36 @@ impl Workspace {
                 state::view::sheet::wheeled(&mut self.state, pane, Wheel::Pan(pan), viewport);
                 cx.notify();
             }
+            (
+                Drag::Pane {
+                    pane,
+                    held: PaneHeld::Ink,
+                },
+                Some(MouseButton::Left),
+            ) => {
+                let pane = *pane;
+                match crate::drawing::sample(
+                    self,
+                    pane,
+                    event.position,
+                    crate::drawing::now(),
+                    None,
+                    None,
+                ) {
+                    Some(sample) => crate::drawing::input(self, pane, PenPhase::Move, sample, cx),
+                    None => {}
+                }
+            }
+            (
+                Drag::Pane {
+                    held: PaneHeld::Book(_),
+                    ..
+                },
+                Some(MouseButton::Left),
+            ) => {}
             // The button was released outside the window.
             (_, None | Some(MouseButton::Right | MouseButton::Middle))
-            | (_, Some(MouseButton::Navigate(_))) => self.drag = Drag::Idle,
+            | (_, Some(MouseButton::Navigate(_))) => self.released(event.position, cx),
             (Drag::Pan { .. }, Some(MouseButton::Left)) => self.drag = Drag::Idle,
             (Drag::Title, Some(MouseButton::Left)) => {
                 self.drag = Drag::Idle;
@@ -279,21 +354,14 @@ impl Workspace {
                 self.state.layout.drag_divider(path, *divider, at);
                 cx.notify();
             }
-            (Drag::ScrollThumb { pane, grab }, Some(MouseButton::Left)) => {
-                let Some(track) = self.areas.scroll_bars.borrow().get(*pane).copied() else {
+            (Drag::ScrollThumb { bar, grab }, Some(MouseButton::Left)) => {
+                let Some(track) = self.areas.scroll_bars.borrow().get(bar).copied() else {
                     return;
                 };
-                let along = scroll_bar::along(track, event.position.y);
-                let thumb = scroll_bar::thumb(self, *pane);
-                match thumb.and_then(|thumb| scroll_bar::on_track(thumb, track)) {
-                    Some(on) => {
-                        let top = on.top_at(along - grab);
-                        scroll_bar::seek(self, *pane, top);
-                        self.flush(cx);
-                        cx.notify();
-                    }
-                    None => self.drag = Drag::Idle,
-                }
+                let along = scroll_bar::along(track.bounds, event.position.y);
+                scroll_bar::seek(self, *bar, track.on, along - grab);
+                self.flush(cx);
+                cx.notify();
             }
             (Drag::Split { pane }, Some(MouseButton::Left)) => {
                 let Some(area) = self.areas.splits.borrow().get(*pane).copied() else {
@@ -412,6 +480,9 @@ impl Render for Workspace {
         self.window_height = window.viewport_size().height;
         // Split bodies record their bounds again as this frame lays them out.
         self.areas.splits.borrow_mut().clear();
+        self.areas.scroll_bars.borrow_mut().clear();
+        self.areas.surfaces.borrow_mut().clear();
+        self.areas.caret.set(None);
         crate::pictures::evict(&mut self.pictures.borrow_mut(), window, cx);
         crate::page_tiles::evict(&mut self.page_tiles.borrow_mut(), window, cx);
         let State {
@@ -545,7 +616,7 @@ impl Render for Workspace {
             .on_mouse_move(cx.listener(|this, event, window, cx| this.on_drag(event, window, cx)))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.drag = Drag::Idle),
+                cx.listener(|this, event: &MouseUpEvent, _, cx| this.released(event.position, cx)),
             )
             .on_mouse_up(
                 MouseButton::Middle,

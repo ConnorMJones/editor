@@ -43,12 +43,12 @@ fn write_as_and_reload() {
         fs::read_to_string(dir.path().join("sub/b.txt")).unwrap(),
         "xone\n"
     );
-    assert!(!h.doc().is_modified());
+    assert!(!h.modified());
 
     fs::write(dir.path().join("sub/b.txt"), "changed\n").unwrap();
     h.keys(":reload<ret>");
     assert_eq!(h.doc().text.to_string(), "changed\n");
-    assert!(!h.doc().is_modified());
+    assert!(!h.modified());
     h.keys("u");
     assert_eq!(h.doc().text.to_string(), "xone\n");
 }

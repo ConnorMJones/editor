@@ -5,12 +5,13 @@ use ink::doc::{
     Board, Drawing, Layer, LayerChange, LayerIndex, LayerName, Mark, MarkId, PageIndex, Paged,
     PagedChange, ShapeKind, Visibility,
 };
-use ink::history::HistoryError;
 use ink::text::Fonts;
 use ink::tool::{Gather, ToolKind};
 use model::command::{
-    Direction, DrawingCommand, InkCommand, InkTool, PageCommand, PageSide, PageStep, PdfCommand,
+    Command, Direction, DrawingCommand, InkCommand, InkTool, PageCommand, PageSide, PageStep,
+    PdfCommand,
 };
+use model::history::HistoryError;
 use model::mode::Mode;
 use model::notice::Notice;
 use model::sheet::{Measure, SheetView, Stack, StackEdit};
@@ -19,6 +20,7 @@ use crate::drawing::typing::{self, Ended};
 use crate::drawing::{
     BoardTab, Doing, Hand, InkFile, InkTabs, PagedId, PagedTab, PdfFile, PdfMode, PdfTab, Reading,
 };
+use crate::input::keymap::{self, Context};
 use crate::view::layout::Layout;
 use crate::view::tab::Tab;
 use crate::{Effect, State};
@@ -110,7 +112,7 @@ fn pages(
         PageCommand::Go(step) => {
             go(
                 &mut tab.view,
-                file.edited.drawing().stack(),
+                file.edited.get().stack(),
                 step,
                 tab.hand.last,
             );
@@ -121,7 +123,7 @@ fn pages(
                 PageSide::Above => focus,
                 PageSide::Below => PageIndex(focus.0 + 1),
             };
-            let drawing = file.edited.drawing();
+            let drawing = file.edited.get();
             let change = PagedChange::InsertPage {
                 at,
                 size: drawing.stack().place(focus).size,
@@ -168,7 +170,13 @@ fn pdf(
         }
         DrawingCommand::Ink(command) => match tab.mode {
             PdfMode::Markup => ink(&mut tab.hand, &mut file.ink, command, fonts),
-            PdfMode::Read(_) => Err(Notice::NotMarkingUp),
+            PdfMode::Read(_) => Err(Notice::NotMarkingUp {
+                keys: keymap::keys_for(
+                    Context::PdfRead,
+                    &Command::Drawing(DrawingCommand::Pdf(PdfCommand::Markup)),
+                )
+                .unwrap_or_default(),
+            }),
         },
         DrawingCommand::Pdf(PdfCommand::Markup) => {
             tab.mode = PdfMode::Markup;
@@ -205,7 +213,7 @@ fn edit(
         StackEdit::Inserted(page) | StackEdit::Removed(page) => page,
     };
     tab.view.go_to(
-        file.edited.drawing().stack(),
+        file.edited.get().stack(),
         page,
         tab.hand.last.map(|measure| measure.viewport),
     );
@@ -265,7 +273,7 @@ fn ink<D: Drawing>(
             commit(file, change.into()).map(|()| After::Nothing)
         }
         InkCommand::Layer(direction) => {
-            let count = file.edited.drawing().layers().len();
+            let count = file.edited.get().layers().len();
             hand.layer = LayerIndex(match direction {
                 Direction::Forward => (hand.layer.0 + 1) % count,
                 Direction::Backward => (hand.layer.0 + count - 1) % count,
@@ -273,7 +281,7 @@ fn ink<D: Drawing>(
             Ok(After::Nothing)
         }
         InkCommand::ToggleLayer => {
-            let layers = file.edited.drawing().layers();
+            let layers = file.edited.get().layers();
             let layer = layers.get(hand.layer).ok_or(Notice::NoLayer)?;
             let toggled = Layer {
                 name: layer.name.clone(),
@@ -285,7 +293,7 @@ fn ink<D: Drawing>(
             commit(file, LayerChange::Set(hand.layer, toggled).into()).map(|()| After::Nothing)
         }
         InkCommand::NewLayer => {
-            let count = file.edited.drawing().layers().len();
+            let count = file.edited.get().layers().len();
             let name = LayerName::new(format!("Layer {}", count + 1)).expect("not blank");
             let layer = Layer {
                 name,
@@ -300,8 +308,7 @@ fn ink<D: Drawing>(
 
 pub fn commit<D: Drawing>(file: &mut InkFile<D>, change: D::Change) -> Result<(), Notice> {
     file.edited
-        .commit(change)
-        .map(|_| ())
+        .try_step(|drawing| drawing.apply(change))
         .map_err(|error| Notice::DrawingRefused {
             reason: error.to_string(),
         })
@@ -313,7 +320,7 @@ pub fn add<D: Drawing>(
     mark: Mark,
 ) -> Result<MarkId, Notice> {
     file.edited
-        .add(target, mark)
+        .try_step(|drawing| drawing.add(target, mark))
         .map_err(|error| Notice::DrawingRefused {
             reason: error.to_string(),
         })

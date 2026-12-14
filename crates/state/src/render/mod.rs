@@ -2,11 +2,14 @@
 
 pub mod book;
 pub mod document;
+pub mod figures;
 pub mod flow;
 pub mod latex;
 pub mod markdown;
 pub mod pages;
-pub mod typeset;
+pub mod typst;
+
+use std::path::PathBuf;
 
 use model::command::{Direction, ReadCommand, ScrollBy, Shown};
 
@@ -37,6 +40,13 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
     document::sync(state, out);
     pages::sync(state, out);
     latex::sync(state, out);
+}
+
+// Everything rendered from files reads `paths` again: typst compiles, LaTeX builds and image sizes.
+pub fn paths_changed(state: &mut State, paths: &[PathBuf], out: &mut Vec<Effect>) {
+    typst::invalidate(&mut state.compiles, paths);
+    state.latex.changed(paths);
+    figures::reprobe(&mut state.figures, paths, out);
 }
 
 /// Scrolling keys for the rendering focused, and leaving it for the source.

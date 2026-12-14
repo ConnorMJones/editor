@@ -3,51 +3,38 @@ use std::sync::Arc;
 
 use ink::text::Fonts;
 use library::Markup;
-use model::notice::Notice;
 use reader::pdf::Document;
 
 use crate::drawing::{InkTabs, Notes, PdfFile, PdfId};
-use crate::job::{Job, PdfWrite, PdfWriteError, PdfWriting, PdfWritten, Written};
+use crate::file::Opened;
+use crate::job::{Job, PdfWrite, PdfWriting};
 use crate::project::path::RelPath;
-use crate::text::buffer::Disk;
-use crate::view::tab::{Opened, Tab};
-use crate::{AfterWrite, Effect, State};
+use crate::view::tab::Tab;
+use crate::{Effect, State};
+use model::history::Revision;
+use std::time::SystemTime;
 
 pub fn write(file: PdfId, pdf: &PdfFile, fonts: &Fonts, how: PdfWriting) -> Job {
     Job::WritePdf(PdfWrite {
-        path: pdf.ink.path.clone(),
+        path: pdf.ink.file.path.to_path_buf(),
         file,
         revision: pdf.ink.edited.revision(),
         on_disk: pdf.on_disk().clone(),
-        ink: pdf.ink.edited.drawing().clone(),
+        ink: pdf.ink.edited.get().clone(),
         fonts: fonts.clone(),
         how,
     })
 }
 
-pub fn written(
+pub fn saved(
     state: &mut State,
-    write: PdfWritten,
-    result: Result<(Arc<Document>, Written), PdfWriteError>,
+    file: PdfId,
+    revision: Revision,
+    how: PdfWriting,
+    on_disk: Arc<Document>,
+    mtime: SystemTime,
     out: &mut Vec<Effect>,
 ) {
-    let PdfWritten {
-        path,
-        file,
-        revision,
-        how,
-    } = write;
-    let (on_disk, Written { bytes, mtime }) = match result {
-        Ok(written) => written,
-        Err(error) => {
-            tracing::warn!(?path, %error, "writing a PDF failed");
-            state.notice = Some(Notice::MarkupFailed {
-                path,
-                reason: error.to_string(),
-            });
-            return state.exit.failed(Opened::Pdf(file));
-        }
-    };
     let State {
         pdfs,
         layout,
@@ -58,11 +45,10 @@ pub fn written(
     let Some(pdf) = pdfs.get_mut(file) else {
         return;
     };
-    let disk = Disk::Synced { mtime };
     match how {
-        PdfWriting::Save => pdf.saved(on_disk.clone(), revision, disk),
+        PdfWriting::Save => pdf.saved(on_disk.clone(), revision, mtime),
         PdfWriting::Flatten => {
-            pdf.flattened(on_disk.clone(), disk);
+            pdf.flattened(on_disk.clone(), mtime);
             for (_, pane) in layout.panes_mut() {
                 for item in pane.items_mut() {
                     match &mut item.tab {
@@ -79,7 +65,7 @@ pub fn written(
             }
         }
     }
-    let marks: usize = (pdf.ink.edited.drawing().pages().iter())
+    let marks: usize = (pdf.ink.edited.get().pages().iter())
         .flat_map(|page| page.marks().iter())
         .map(|marks| marks.len())
         .sum();
@@ -87,7 +73,7 @@ pub fn written(
         (PdfWriting::Flatten, _) | (PdfWriting::Save, 0) => Markup::None,
         (PdfWriting::Save, 1..) => Markup::Unflattened,
     };
-    match RelPath::new(project.root.path(), &path) {
+    match RelPath::new(project.root.path(), &pdf.ink.file.path) {
         Ok(relative) => match markup {
             Markup::Unflattened => {
                 tree.marked_up.insert(relative);
@@ -106,15 +92,6 @@ pub fn written(
             markup,
         })),
         Notes::Unlisted(_) => {}
-    }
-    state.notice = Some(match how {
-        PdfWriting::Save => Notice::Written { path, bytes },
-        PdfWriting::Flatten => Notice::Flattened { path },
-    });
-    crate::request_git(state, out);
-    match state.exit.written(Opened::Pdf(file)) {
-        AfterWrite::Quit => crate::apply::apply(state, model::command::Command::Quit, out),
-        AfterWrite::Stay => {}
     }
 }
 

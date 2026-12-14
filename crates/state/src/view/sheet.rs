@@ -90,7 +90,7 @@ pub struct Stacks<'a> {
 impl<'a> Stacks<'a> {
     pub fn get(self, of: Stacked) -> Option<&'a Stack> {
         match of {
-            Stacked::Paged(id) => Some(self.pageds[id].edited.drawing().stack()),
+            Stacked::Paged(id) => Some(self.pageds[id].edited.get().stack()),
             Stacked::Pdf(id) => Some(self.pdfs[id].pages()),
             Stacked::Image(id) => Some(&self.images[id].stack),
             Stacked::Typst(buffer) => Some(&self.compiles.get(buffer)?.pages.as_ref()?.stack),

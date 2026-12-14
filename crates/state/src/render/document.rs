@@ -7,16 +7,18 @@ use model::units::Px;
 use slotmap::SecondaryMap;
 
 use crate::apply::map_views;
+use crate::file::DiskFile;
+use crate::file::Opened;
 use crate::project::Project;
 use crate::project::files::FileIndex;
 use crate::project::path::RelPath;
 use crate::render::markdown::{self, Base, Markdown};
-use crate::render::{Opening, Rendering, step, typeset};
+use crate::render::{Opening, Rendering, figures, step};
 use crate::text::buffer::{Buffer, BufferId, TextDoc};
 use crate::view::layout::{Pane, PaneId};
 use crate::view::layout::{TabLayout, TabPane};
 use crate::view::panes;
-use crate::view::tab::{Beside, BesideMut, Opened, Showing, Tab, TextTabs};
+use crate::view::tab::{Beside, BesideMut, Showing, Tab, TextTabs};
 use crate::{Effect, State};
 
 pub type Documents = SecondaryMap<BufferId, Parsed>;
@@ -227,7 +229,11 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
             break;
         };
         let index = indexed.links().0;
-        let Buffer { path, doc, .. } = &buffers[entry.buffer];
+        let Buffer {
+            file: DiskFile { path, .. },
+            doc,
+            ..
+        } = &buffers[entry.buffer];
         match documents.get(entry.buffer) {
             Some(parsed)
                 if parsed.version == doc.version && parsed.generation == index.generation => {}
@@ -258,7 +264,7 @@ pub fn sync(state: &mut State, out: &mut Vec<Effect>) {
     }
     match parses {
         Parses::Kept => {}
-        Parses::Changed => typeset::mark(figures, documents, books, json_canvases, out),
+        Parses::Changed => figures::mark(figures, documents, books, json_canvases, out),
     }
     for entry in &shown {
         let doc = &buffers[entry.buffer].doc;
